@@ -9,6 +9,7 @@ import 'chartjs-adapter-luxon';
 import { useContainerColors } from './ContainerColorContext';
 import { useFilter } from './FilterContext';
 import { MiniLegend } from './MiniLegend';
+import { useSharedTimeRange, type TimeRange } from './TimeRangeContext';
 
 // 時間軸チャートの 1 点。x はエポックからのミリ秒 (time scale は数値を受け取れる)。
 // Chart.js の Point は { x: number; y: number } だが、欠損を null で持つので
@@ -51,6 +52,14 @@ export const Chart = ({
     [datasets],
   );
   const colorOf = useContainerColors(containerNames);
+
+  // このチャートのデータの時刻の範囲を登録し、全チャートで揃えた範囲を横軸に使う
+  const ownRange = useMemo((): TimeRange | null => {
+    const xs = datasets.flatMap((d) => d.data.map((p) => p.x));
+    if (xs.length === 0) return null;
+    return { min: Math.min(...xs), max: Math.max(...xs) };
+  }, [datasets]);
+  const sharedRange = useSharedTimeRange(ownRange);
 
   useEffect(() => {
     if (!refCanvas.current) return;
@@ -100,6 +109,11 @@ export const Chart = ({
             // 揃うので、24h レンジでは 0:00, 1:00,… のようにキリのいい時刻で
             // 目盛が切れる。
             bounds: 'ticks',
+            // 全チャートで揃えた範囲 (TimeRangeContext)。min / max ではなく suggested に
+            // するのは、bounds: 'ticks' で目盛の境界まで広げる動きを残すため。
+            // 全チャートが同じ範囲・同じ幅なので、広げたあとの範囲と目盛も揃う。
+            suggestedMin: sharedRange?.min,
+            suggestedMax: sharedRange?.max,
             time: {
               // unit を固定すると "データ開始分:秒 = startOf(minute) " 起点で
               // stepSize 分刻みの目盛になり、0:01, 0:04,… のような半端な
@@ -135,6 +149,17 @@ export const Chart = ({
     // 動作優先で再生成を許容している。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [datasets]);
+
+  // 揃えた範囲の変更も、作り直さずに update('none') で反映する
+  // (別のチャートの応答が届くたびに範囲が広がりうる)
+  useEffect(() => {
+    const chart = refChart.current;
+    const x = chart?.options.scales?.x;
+    if (!chart || !x) return;
+    x.suggestedMin = sharedRange?.min;
+    x.suggestedMax = sharedRange?.max;
+    chart.update('none');
+  }, [sharedRange]);
 
   // hidden の変更だけは update('none') で軽く反映
   useEffect(() => {
