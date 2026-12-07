@@ -41,6 +41,9 @@ Docker container のリソース使用率を記録・可視化する Web アプ�
    **core へのリクエストは、必ず `core-fetch.ts` の `coreFetch()` で送る**（`fetch` を直接呼ばない）。
    ここが期限（1 本 5 秒）とヘッダを付ける（ヘッダを付けるときはリダイレクトを追わない）。
 
+8. 🔒 **`main` に入ると本番に出る。** web は Vercel が、core は `build-push-core.yml` と VPS の追従が出す
+   （[prd/05](./prd/05-deploy.md) §本番の形）。web が新しい core の API を要る変更は、core の変更を先にマージする。
+
 ## 公開リポジトリでの秘匿
 
 このリポジトリは**公開**である。詳細は [prd/README.md](./prd/README.md) §公開リポジトリでの秘匿方針。

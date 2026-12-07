@@ -9,6 +9,9 @@ FROM gcr.io/distroless/cc:latest
 #FROM gcr.io/distroless/cc:debug
 #FROM debian:bookworm-slim
 WORKDIR /app
+# 版の照合用。Actions（build-push-core.yml）が 40 桁のコミットを渡す。手のビルドでは unknown のまま
+ARG GIT_COMMIT=unknown
+ENV GIT_COMMIT=$GIT_COMMIT
 COPY --from=builder /app/target/release/cephylas ./
 CMD ["/app/cephylas"]
 

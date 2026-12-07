@@ -83,16 +83,21 @@ dev だけに要る設定は `compose.dev.yml` に置く。本番は `compose.de
     ヘッダを付ける（[04](./04-access-and-privacy.md) §web 側の準備（実装済み））。
     Access を導入するまでは設定しない。未設定でも現状どおりに動く。
   - 🔒 いずれにも `NEXT_PUBLIC_` を付けない。
-- **core の更新を自動で配置する仕組みはリポジトリに無い。** VPS 上で `compose.yml` に
-  `compose.prod.yml` を重ねて起動する想定である。本番向けのイメージ定義は
-  `core/Dockerfile.prod`（release ビルドを distroless に載せる）にある。
+- **core は `main` への push で本番に出る**（2026-12-08 から）。`.github/workflows/build-push-core.yml` が
+  `core/Dockerfile.prod`（release ビルドを distroless に載せる）からイメージを作り、コミットの SHA のタグで push したうえで、
+  `latest` を「`main` で core を最後に変えたコミット」のイメージに向ける。動くのは `core/` かこの workflow を変えた push だけで、
+  web や文書だけのマージでは core は入れ替わらない（再起動で収集が途切れない）。VPS の入れ替えの仕組みが `latest` を追いかけ、数分で入れ替える
+  （入れ替えの仕組みと登録はこのリポジトリの外にある。疎通の確認が通らなければ前の版に戻る）。
+  - 🔒 **`main` に入れたものは core も web も本番に出る。** 出したくない変更は `main` に入れない。
+  - イメージは最終ステージで `GIT_COMMIT`（40 桁）を持つ。手でビルドしたイメージは `unknown` になる。
+  - 依存の更新（Dependabot のアラートの修正）は、作者の修正の仕組みが PR を出し、条件を満たせば自動でマージする。
   ⚠ リポジトリ内の `compose.yml` は dev 用の `core/Dockerfile` を指したままで、
-  本番が実際にどの定義で動いているかはリポジトリからは分からない（要確認）。
+  本番が実際にどの compose の定義で動いているかはリポジトリからは分からない（要確認）。
   ⚠ `compose.prod.yml` は core に `env_file: .env.production` を指定しているが、
   core は環境変数を読まない。残す理由があるかは要確認。
-- **web が新しい API を必要とする変更は、core の配置を先に行う。** web は `main` への
-  マージで自動的に配置されるが、core は手で更新するまで古いままである。順序を逆にすると、
-  web が叩く経路が本番の core に無く、チャートが表示されない。
+- **web が新しい API を必要とする変更は、core の変更を先にマージする。** web と core はどちらも `main` への
+  マージで出るが、web（Vercel）の方が先に出うる（core はイメージのビルドを待つ）。同じ PR に入れると、
+  web が叩く経路が本番の core にまだ無い間、チャートが表示されない。
   - core の変更と、それを必要とする web の変更は、別々にマージできる単位に分ける。
   - core は以前の経路（コンテナ別の API）を残しているので、core を先に更新しても
     以前の web は動き続ける（[02](./02-core.md) §REST API（現行））。
