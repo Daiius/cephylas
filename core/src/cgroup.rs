@@ -10,6 +10,8 @@
 
 use std::path::{ Path, PathBuf };
 
+use super::pressure;
+
 /// コンテナの cgroup が並ぶディレクトリ（コンテナ内のパス）
 pub const CGROUP_ROOT: &str = "/host/cgroup";
 
@@ -42,28 +44,6 @@ pub fn parse_swap_current(content: &str) -> Option<u64> {
     content.trim().parse().ok()
 }
 
-/// memory.pressure の中身から、some と full の total（µs）を読みます
-///
-/// 形式: `some avg10=0.00 avg60=0.00 avg300=0.00 total=1234` と、同じ形の `full` の行
-/// 読めない行・項目は None です
-pub fn parse_pressure(content: &str) -> (Option<u64>, Option<u64>) {
-    let mut some = None;
-    let mut full = None;
-    for line in content.lines() {
-        let mut fields = line.split_whitespace();
-        let target = match fields.next() {
-            Some("some") => &mut some,
-            Some("full") => &mut full,
-            _ => continue,
-        };
-        *target = fields
-            .find_map(|field| field.strip_prefix("total="))
-            .and_then(|v| v.parse().ok());
-    }
-
-    (some, full)
-}
-
 /// root の下から、コンテナ ID が id のコンテナの値を読みます
 /// ディレクトリが見つからなければ、すべて None です
 pub fn read_container_stats(root: &Path, id: &str) -> CgroupStats {
@@ -77,7 +57,7 @@ pub fn read_container_stats(root: &Path, id: &str) -> CgroupStats {
 
     let swap = read("memory.swap.current").as_deref().and_then(parse_swap_current);
     let (some, full) = read("memory.pressure").as_deref()
-        .map(parse_pressure)
+        .map(pressure::parse_pressure)
         .unwrap_or((None, None));
 
     CgroupStats { swap, memory_pressure_some: some, memory_pressure_full: full }
@@ -95,25 +75,6 @@ mod tests {
         assert_eq!(parse_swap_current("0\n"), Some(0));
         assert_eq!(parse_swap_current(""), None);
         assert_eq!(parse_swap_current("max\n"), None);
-    }
-
-    #[test]
-    fn pressure_totals_are_read_from_some_and_full() {
-        let content = "some avg10=0.18 avg60=0.03 avg300=0.00 total=149025845\n\
-                       full avg10=0.10 avg60=0.02 avg300=0.00 total=131882039\n";
-        assert_eq!(parse_pressure(content), (Some(149025845), Some(131882039)));
-    }
-
-    #[test]
-    fn pressure_without_full_line_has_no_full() {
-        let content = "some avg10=0.00 avg60=0.00 avg300=0.00 total=42\n";
-        assert_eq!(parse_pressure(content), (Some(42), None));
-    }
-
-    #[test]
-    fn unreadable_pressure_is_none() {
-        assert_eq!(parse_pressure(""), (None, None));
-        assert_eq!(parse_pressure("some avg10=0.00\nfull total=x\n"), (None, None));
     }
 
     #[test]

@@ -21,6 +21,9 @@ import {
  * IO/Net のように 1 コンテナで複数 dataset (read/write) ある場合は
  * 同名コンテナを 1 行に集約する (line style での違いはチャートで読む)。
  *
+ * containerName を持たないデータセット (ホスト全体の系列) は、フィルタの対象にしない。
+ * データセットごとに、線の色と線種 (実線 / 破線) を示す押せない項目として並べる。
+ *
  * ダブルクリック/タップで Grafana 風の isolate / restore:
  *   - 通常状態 → ダブル → そのチップだけ表示 (他全部 hidden)
  *   - 既に単独表示中 → ダブル → 全表示に戻す
@@ -40,9 +43,20 @@ export const MiniLegend = ({
 
   const seen = new Set<string>();
   const uniq: Array<{ name: string; color: string }> = [];
+  // containerName を持たないデータセット (ホスト全体の系列)。フィルタの対象にせず、
+  // 線の色と線種 (実線 / 破線) を示すだけの、押せない項目として並べる。
+  const fixed: Array<{ label: string; color: string; dashed: boolean }> = [];
   for (const d of datasets) {
     const name = d.containerName;
-    if (!name || seen.has(name)) continue;
+    if (!name) {
+      fixed.push({
+        label: d.label ?? '',
+        color: typeof d.borderColor === 'string' ? d.borderColor : 'currentColor',
+        dashed: Array.isArray(d.borderDash) && (d.borderDash[1] ?? 0) > 0,
+      });
+      continue;
+    }
+    if (seen.has(name)) continue;
     seen.add(name);
     uniq.push({ name, color: colorOf(name).border });
   }
@@ -96,10 +110,23 @@ export const MiniLegend = ({
     [uniq, hidden, toggle, isolate, clear, cancelTimer],
   );
 
-  if (uniq.length === 0) return null;
+  if (uniq.length === 0 && fixed.length === 0) return null;
 
   return (
     <ul className='flex flex-wrap gap-1 px-2 py-1 text-sm leading-none'>
+      {fixed.map(({ label, color, dashed }) => (
+        <li
+          key={label}
+          className='flex items-center gap-2 px-2.5 py-1.5 border border-transparent'
+        >
+          <span
+            aria-hidden
+            className='inline-block w-5 shrink-0 border-t-2'
+            style={{ borderTopColor: color, borderTopStyle: dashed ? 'dashed' : 'solid' }}
+          />
+          <span>{label}</span>
+        </li>
+      ))}
       {uniq.map(({ name, color }) => {
         const isHidden = hidden.has(name);
         return (

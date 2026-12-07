@@ -6,6 +6,8 @@ mod log_cache;
 mod shutdown;
 mod time;
 mod cgroup;
+mod host;
+mod pressure;
 
 use std::time::{ Duration, Instant };
 

@@ -32,6 +32,105 @@ pub struct UsagePoint {
     pub memory_pressure_full: Option<f32>,
 }
 
+/// 時刻（エポックからのミリ秒）を持つ点
+/// ダウンサンプリングと途切れの目印を、コンテナの点とホスト全体の点で共有するために使います
+pub trait Timed {
+    fn time_ms(&self) -> i64;
+}
+
+impl Timed for UsagePoint {
+    fn time_ms(&self) -> i64 { self.time_ms }
+}
+
+/// 1 tick 分の、ホスト全体の記録（値はすべて %）
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HostPoint {
+    pub time_ms: i64,
+    pub cpu: Option<f32>,
+    pub memory: Option<f32>,
+    pub swap: Option<f32>,
+    pub cpu_some: Option<f32>,
+    pub cpu_full: Option<f32>,
+    pub memory_some: Option<f32>,
+    pub memory_full: Option<f32>,
+    pub io_some: Option<f32>,
+    pub io_full: Option<f32>,
+}
+
+impl Timed for HostPoint {
+    fn time_ms(&self) -> i64 { self.time_ms }
+}
+
+/// ホスト全体の系列の種類
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum HostSeries {
+    Cpu,
+    Memory,
+    Swap,
+    CpuSome,
+    CpuFull,
+    MemorySome,
+    MemoryFull,
+    IoSome,
+    IoFull,
+}
+
+impl HostSeries {
+    /// この系列の値。欠損は None です
+    pub fn raw_value(self, point: &HostPoint) -> Option<f32> {
+        match self {
+            HostSeries::Cpu => point.cpu,
+            HostSeries::Memory => point.memory,
+            HostSeries::Swap => point.swap,
+            HostSeries::CpuSome => point.cpu_some,
+            HostSeries::CpuFull => point.cpu_full,
+            HostSeries::MemorySome => point.memory_some,
+            HostSeries::MemoryFull => point.memory_full,
+            HostSeries::IoSome => point.io_some,
+            HostSeries::IoFull => point.io_full,
+        }
+    }
+}
+
+/// ホスト全体の系列を返すAPI（/host/usages/{kind}）の種別
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum HostKind {
+    Cpu,
+    Memory,
+    Pressure,
+}
+
+impl HostKind {
+    /// パスの要素から種別を決めます。知らない名前なら None を返します
+    pub fn from_path(segment: &str) -> Option<Self> {
+        match segment {
+            "cpu" => Some(HostKind::Cpu),
+            "memory" => Some(HostKind::Memory),
+            "pressure" => Some(HostKind::Pressure),
+            _ => None,
+        }
+    }
+
+    /// この種別が返す系列。(jsonのキー, 系列) を出力する順に並べたものです
+    pub fn series(self) -> &'static [(&'static str, HostSeries)] {
+        match self {
+            HostKind::Cpu => &[("percentage", HostSeries::Cpu)],
+            HostKind::Memory => &[
+                ("memory", HostSeries::Memory),
+                ("swap", HostSeries::Swap),
+            ],
+            HostKind::Pressure => &[
+                ("cpuSome", HostSeries::CpuSome),
+                ("cpuFull", HostSeries::CpuFull),
+                ("memorySome", HostSeries::MemorySome),
+                ("memoryFull", HostSeries::MemoryFull),
+                ("ioSome", HostSeries::IoSome),
+                ("ioFull", HostSeries::IoFull),
+            ],
+        }
+    }
+}
+
 /// APIが返す系列の種類
 /// ダウンサンプリングで基準にする値と、返すjsonの形を決めます
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -153,19 +252,20 @@ impl UsageKind {
 pub const GAP_THRESHOLD_MILLIS: i64 = 60_000;
 
 /// 途切れの目印つきの系列の1要素
+/// P はコンテナの点（UsagePoint）か、ホスト全体の点（HostPoint）です
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Sample<'a> {
+pub enum Sample<'a, P = UsagePoint> {
     /// 間引きで選ばれた点
-    Point(&'a UsagePoint),
+    Point(&'a P),
     /// 途切れの目印。値は目印の時刻（途切れの直前の元の点の時刻 + 1ミリ秒）です
     /// 値を持たない点（null）として出力し、グラフの線をここで切ります
     Gap(i64),
 }
 
-impl Sample<'_> {
+impl<P: Timed> Sample<'_, P> {
     pub fn time_ms(&self) -> i64 {
         match self {
-            Sample::Point(point) => point.time_ms,
+            Sample::Point(point) => point.time_ms(),
             Sample::Gap(time_ms) => *time_ms,
         }
     }
@@ -250,14 +350,51 @@ fn lttb_indices<F: Fn(usize) -> (f64, f64)>(
     indices
 }
 
-/// コンテナごとの直近の記録
+/// コンテナごとの直近の記録と、ホスト全体の直近の記録
 pub struct UsageCache {
     map: HashMap<String, VecDeque<UsagePoint>>,
+    /// ホスト全体の系列。窓と上限はコンテナの系列と同じです
+    host: VecDeque<HostPoint>,
+}
+
+/// 系列の末尾に1点を追加します。追加したら true を返します
+///
+/// 系列の最新の点より新しくない点は、追加せずに捨てます（系列を時刻の昇順に保つため）
+/// 上限（MAX_LOG_LENGTH）に達していれば、先頭の点を捨てます
+fn push_point<P: Timed>(points: &mut VecDeque<P>, point: P) -> bool {
+    if points.back().is_some_and(|last| point.time_ms() <= last.time_ms()) {
+        return false;
+    }
+    if points.len() >= MAX_LOG_LENGTH {
+        points.pop_front();
+    }
+    if points.len() == points.capacity() {
+        // VecDeque に任せると容量が倍々に増え、上限の約2倍を確保してしまう
+        // 上限を超えない範囲で増やす
+        let additional = points.len().max(16)
+            .min(MAX_LOG_LENGTH - points.len());
+        points.reserve_exact(additional);
+    }
+    points.push_back(point);
+
+    true
+}
+
+/// 系列から、oldest_to_keep より古い点と、上限を超えた分の点を捨てます
+fn prune_points<P: Timed>(points: &mut VecDeque<P>, oldest_to_keep: i64) {
+    while points.front()
+        .is_some_and(|point| point.time_ms() < oldest_to_keep)
+    {
+        points.pop_front();
+    }
+    while points.len() > MAX_LOG_LENGTH {
+        points.pop_front();
+    }
 }
 
 impl UsageCache {
     fn new() -> Self {
-        UsageCache { map: HashMap::new() }
+        UsageCache { map: HashMap::new(), host: VecDeque::new() }
     }
 
     /// 1点を追加します。追加したら true を返します
@@ -272,22 +409,19 @@ impl UsageCache {
         let points = self.map.get_mut(container_name)
             .expect("the entry was inserted just above");
 
-        if points.back().is_some_and(|last| point.time_ms <= last.time_ms) {
-            return false;
-        }
-        if points.len() >= MAX_LOG_LENGTH {
-            points.pop_front();
-        }
-        if points.len() == points.capacity() {
-            // VecDeque に任せると容量が倍々に増え、上限の約2倍を確保してしまう
-            // 上限を超えない範囲で増やす
-            let additional = points.len().max(16)
-                .min(MAX_LOG_LENGTH - points.len());
-            points.reserve_exact(additional);
-        }
-        points.push_back(point);
+        push_point(points, point)
+    }
 
-        true
+    /// ホスト全体の1点を追加します。追加したら true を返します
+    /// 規則はコンテナの点（insert）と同じです
+    pub fn insert_host(&mut self, point: HostPoint) -> bool {
+        push_point(&mut self.host, point)
+    }
+
+    /// 時刻が time_ms のホスト全体の点を、insert_host が追加できるなら true を返します
+    /// (ホスト全体の最新の点より新しい時刻であること)
+    pub fn accepts_host_at(&self, time_ms: i64) -> bool {
+        self.host.back().is_none_or(|last| time_ms > last.time_ms)
     }
 
     /// キャッシュ全体で最新の点より WINDOW_MILLIS を超えて古い点を捨てます
@@ -309,25 +443,21 @@ impl UsageCache {
     }
 
     fn prune_from(&mut self, now_ms: Option<i64>) {
+        // ホスト全体の点も基準に含める（コンテナが1つも無い間も、窓が進むように）
         let latest = self.map.values()
             .filter_map(|points| points.back())
             .map(|point| point.time_ms)
+            .chain(self.host.back().map(|point| point.time_ms))
             .chain(now_ms)
             .max();
         let Some(latest) = latest else { return; };
         let oldest_to_keep = latest.saturating_sub(WINDOW_MILLIS);
 
         for points in self.map.values_mut() {
-            while points.front()
-                .is_some_and(|point| point.time_ms < oldest_to_keep)
-            {
-                points.pop_front();
-            }
-            while points.len() > MAX_LOG_LENGTH {
-                points.pop_front();
-            }
+            prune_points(points, oldest_to_keep);
         }
         self.map.retain(|_, points| !points.is_empty());
+        prune_points(&mut self.host, oldest_to_keep);
     }
 
     /// 記録されたコンテナ名をソートしてから返します
@@ -341,6 +471,11 @@ impl UsageCache {
     #[cfg(test)]
     pub fn get(&self, container_name: &str) -> Option<&VecDeque<UsagePoint>> {
         self.map.get(container_name)
+    }
+
+    #[cfg(test)]
+    pub fn host(&self) -> &VecDeque<HostPoint> {
+        &self.host
     }
 
     /// 1コンテナ・1系列を、最大 nsample 点に間引いて返します
@@ -381,25 +516,47 @@ impl UsageCache {
         let data = self.map.get(container_name)?;
         let indices = selected_indices(data, downsample_option, series);
 
-        let mut samples = Vec::with_capacity(indices.len());
-        let mut previous: Option<usize> = None;
-        for index in indices {
-            if let Some(previous) = previous {
-                let gap = (previous..index).find(|&i| {
-                    data[i + 1].time_ms.saturating_sub(data[i].time_ms)
-                        > GAP_THRESHOLD_MILLIS
-                });
-                if let Some(i) = gap {
-                    // 次の点は60秒より先にあるので、+1 しても追い越さない
-                    samples.push(Sample::Gap(data[i].time_ms + 1));
-                }
-            }
-            samples.push(Sample::Point(&data[index]));
-            previous = Some(index);
-        }
-
-        Some(samples)
+        Some(with_gaps(data, indices))
     }
+
+    /// ホスト全体の1系列を、downsample_with_gaps と同じ規則で間引き、
+    /// 途切れの位置に目印を挟んで返します。点が無ければ空です
+    pub fn host_downsample_with_gaps(
+        &self,
+        downsample_option: &DownsampleOption,
+        series: HostSeries,
+    ) -> Vec<Sample<'_, HostPoint>> {
+        let indices = selected_indices_by(
+            &self.host,
+            downsample_option,
+            |point| series.raw_value(point).unwrap_or_default() as f64,
+        );
+
+        with_gaps(&self.host, indices)
+    }
+}
+
+/// 選ばれた点（indices。昇順）を並べ、途切れの位置に目印を挟みます
+/// 規則は UsageCache::downsample_with_gaps のとおりです
+fn with_gaps<P: Timed>(data: &VecDeque<P>, indices: Vec<usize>) -> Vec<Sample<'_, P>> {
+    let mut samples = Vec::with_capacity(indices.len());
+    let mut previous: Option<usize> = None;
+    for index in indices {
+        if let Some(previous) = previous {
+            let gap = (previous..index).find(|&i| {
+                data[i + 1].time_ms().saturating_sub(data[i].time_ms())
+                    > GAP_THRESHOLD_MILLIS
+            });
+            if let Some(i) = gap {
+                // 次の点は60秒より先にあるので、+1 しても追い越さない
+                samples.push(Sample::Gap(data[i].time_ms() + 1));
+            }
+        }
+        samples.push(Sample::Point(&data[index]));
+        previous = Some(index);
+    }
+
+    samples
 }
 
 /// 1系列から残す点の添字を、昇順で返します
@@ -409,18 +566,27 @@ fn selected_indices(
     downsample_option: &DownsampleOption,
     series: Series,
 ) -> Vec<usize> {
+    selected_indices_by(data, downsample_option, |point| series.value(point))
+}
+
+/// selected_indices と同じですが、縦軸の値を value で決めます
+fn selected_indices_by<P: Timed, F: Fn(&P) -> f64>(
+    data: &VecDeque<P>,
+    downsample_option: &DownsampleOption,
+    value: F,
+) -> Vec<usize> {
     let n = data.len();
     let nsample = downsample_option.nsample;
     if nsample >= n || nsample < 3 {
         return (0..n).collect();
     }
 
-    let origin = data[0].time_ms;
+    let origin = data[0].time_ms();
     let xy = |i: usize| {
         let point = &data[i];
         (
-            point.time_ms.wrapping_sub(origin) as f64 / 1000.0,
-            series.value(point),
+            point.time_ms().wrapping_sub(origin) as f64 / 1000.0,
+            value(point),
         )
     };
 
@@ -1025,5 +1191,108 @@ mod tests {
                 r#"{"time":"2026-01-01T00:00:10.023Z","recvkBps":0.35,"sendkBps":3456.79}"#,
             );
         }
+    }
+
+    // ---- ホスト全体 ----
+
+    fn host_point(time_ms: i64, value: f32) -> HostPoint {
+        HostPoint {
+            time_ms,
+            cpu: Some(value),
+            memory: Some(value),
+            swap: None,
+            cpu_some: Some(value),
+            cpu_full: Some(value),
+            memory_some: Some(value),
+            memory_full: Some(value),
+            io_some: Some(value),
+            io_full: Some(value),
+        }
+    }
+
+    fn host_times(cache: &UsageCache) -> Vec<i64> {
+        cache.host().iter().map(|p| p.time_ms).collect()
+    }
+
+    #[test]
+    fn host_point_is_small() {
+        // 時刻 8 + Option<f32> 8 × 9（24 時間で約 0.7MB）
+        assert_eq!(std::mem::size_of::<HostPoint>(), 80);
+    }
+
+    #[test]
+    fn host_points_keep_their_order_and_the_same_window() {
+        let mut cache = UsageCache::new();
+        assert!(cache.insert_host(host_point(BASE_MS, 1.0)));
+        // 新しくない点は捨てる
+        assert!(!cache.insert_host(host_point(BASE_MS, 2.0)));
+        assert!(!cache.insert_host(host_point(BASE_MS - 1, 2.0)));
+        cache.insert("web", point(BASE_MS + TICK_MS, 0));
+        // コンテナの点が24時間を超えて新しくなると、ホストの古い点も捨てる
+        cache.insert("web", point(BASE_MS + WINDOW_MILLIS + TICK_MS, 0));
+        cache.prune();
+        assert!(cache.host().is_empty());
+
+        // ホストの点だけでも窓が進み、止まったコンテナが消える
+        cache.insert_host(host_point(BASE_MS + 2 * WINDOW_MILLIS + 2 * TICK_MS, 1.0));
+        cache.prune();
+        assert!(cache.container_names().is_empty());
+        assert_eq!(host_times(&cache), vec![BASE_MS + 2 * WINDOW_MILLIS + 2 * TICK_MS]);
+
+        // 現在時刻での削除も掛かる
+        cache.prune_at(BASE_MS + 4 * WINDOW_MILLIS);
+        assert!(cache.host().is_empty());
+    }
+
+    #[test]
+    fn host_points_are_capped() {
+        let mut cache = UsageCache::new();
+        for i in 0..(MAX_LOG_LENGTH as i64 + 10) {
+            cache.insert_host(host_point(BASE_MS + i, 0.0));
+        }
+        assert_eq!(cache.host().len(), MAX_LOG_LENGTH);
+        assert_eq!(cache.host().front().unwrap().time_ms, BASE_MS + 10);
+    }
+
+    #[test]
+    fn host_series_are_downsampled_with_gap_markers() {
+        let mut cache = UsageCache::new();
+        let option = DownsampleOption::default();
+        assert!(cache.host_downsample_with_gaps(&option, HostSeries::Cpu).is_empty());
+
+        // 3 点のあと、2 分空いて 2 点
+        for t in [0, 10_000, 20_000, 140_000, 150_000] {
+            cache.insert_host(host_point(BASE_MS + t, t as f32));
+        }
+        let samples = cache.host_downsample_with_gaps(&option, HostSeries::Cpu);
+        let times: Vec<i64> = samples.iter().map(|s| s.time_ms() - BASE_MS).collect();
+        assert_eq!(times, vec![0, 10_000, 20_000, 20_001, 140_000, 150_000]);
+        assert_eq!(samples[3], Sample::Gap(BASE_MS + 20_001));
+
+        // 多ければ 512 点に間引く（目印は無い）
+        let mut cache = UsageCache::new();
+        for i in 0..2000 {
+            cache.insert_host(host_point(BASE_MS + i * TICK_MS, (i % 7) as f32));
+        }
+        let samples = cache.host_downsample_with_gaps(&option, HostSeries::IoFull);
+        assert_eq!(samples.len(), 512);
+        assert_eq!(samples[0].time_ms(), BASE_MS);
+        assert_eq!(samples[511].time_ms(), BASE_MS + 1999 * TICK_MS);
+    }
+
+    #[test]
+    fn host_kinds_name_their_series() {
+        assert_eq!(HostKind::from_path("cpu"), Some(HostKind::Cpu));
+        assert_eq!(HostKind::from_path("memory"), Some(HostKind::Memory));
+        assert_eq!(HostKind::from_path("pressure"), Some(HostKind::Pressure));
+        assert_eq!(HostKind::from_path("io"), None);
+        let p = HostPoint { swap: Some(3.0), io_full: Some(9.0), ..host_point(0, 1.0) };
+        let keys: Vec<(&str, Option<f32>)> = HostKind::Memory.series().iter()
+            .map(|(key, series)| (*key, series.raw_value(&p)))
+            .collect();
+        assert_eq!(keys, vec![("memory", Some(1.0)), ("swap", Some(3.0))]);
+        let keys: Vec<&str> = HostKind::Pressure.series().iter().map(|(k, _)| *k).collect();
+        assert_eq!(keys, vec!["cpuSome", "cpuFull", "memorySome", "memoryFull", "ioSome", "ioFull"]);
+        assert_eq!(HostSeries::IoFull.raw_value(&p), Some(9.0));
     }
 }

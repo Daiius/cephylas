@@ -52,3 +52,23 @@ export const borderColorFor = (index: number): string =>
 
 export const backgroundColorFor = (index: number): string =>
   hexToRgba(borderColorFor(index), 0.5);
+
+// ホスト全体のチャートの色。コンテナとは関係なく固定する (凡例兼フィルタの対象でもない)。
+// 資源ごとに 1 色で、ホストの 3 枚のチャートで同じ資源は同じ色になる。
+// swap は memory と同じチャートに描くので、別の色にする。
+const hostPalette = {
+  cpu: '#4e79a7',    // blue
+  memory: '#59a14f', // green
+  swap: '#b07aa1',   // purple
+  io: '#f28e2b',     // orange
+} as const;
+
+export type HostResource = keyof typeof hostPalette;
+
+/** ホスト全体のデータセットに当てる色。Chart.js の dataset にそのまま展開できる形。 */
+export const hostColor = (
+  resource: HostResource,
+): { borderColor: string; backgroundColor: string } => ({
+  borderColor: hostPalette[resource],
+  backgroundColor: hexToRgba(hostPalette[resource], 0.5),
+});

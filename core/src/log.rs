@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use json;
 use super::cgroup;
 use super::error;
+use super::host;
+use super::pressure;
 use super::log_cache;
 use super::time;
 
@@ -243,6 +245,8 @@ pub struct Usages {
     time: String,
     millis: u16,
     usages: HashMap<String, Usage>,
+    /// ホスト全体の使用率。その tick で求められなければ None（行に `host` を出さない）
+    host: Option<host::HostUsage>,
 }
 impl std::fmt::Display for Usages {
     fn fmt(
@@ -258,10 +262,15 @@ impl std::fmt::Display for Usages {
             
         write!(
             f,
-            "{{\"time\":\"{time}\",\"millis\":{millis},\"stats\":{{{containers_part}}}}}",
+            "{{\"time\":\"{time}\",\"millis\":{millis},\"stats\":{{{containers_part}}}",
             time = self.time, 
             millis = self.millis,
-        )
+        )?;
+        // host は stats の後ろに足す。前からある項目の並びは変えない
+        if let Some(host) = &self.host {
+            write!(f, ",\"host\":{}", host)?;
+        }
+        write!(f, "}}")
     }
 }
 
@@ -700,6 +709,8 @@ struct LoggerState {
     stalled_ticks: HashMap<String, u8>,
     /// 前回の統計を採った時点（単調時計のミリ秒）
     taken_at: HashMap<String, u64>,
+    /// 差分の基準にする、ホスト全体の前回の読み取り
+    prev_host: Option<host::HostReading>,
 }
 
 impl LoggerState {
@@ -708,6 +719,7 @@ impl LoggerState {
             prev_stats: HashMap::new(),
             stalled_ticks: HashMap::new(),
             taken_at: HashMap::new(),
+            prev_host: None,
         }
     }
 }
@@ -715,8 +727,9 @@ impl LoggerState {
 /// 1 tick 分の処理: 算出 → ログへ追記 → キャッシュへ追加 → 古い点の削除
 ///
 /// 記録したら true、記録するものが無ければ false を返します
-/// 失敗した tick は何も記録せずにエラーを返します。呼び出し側は次の tick へ進みます
+/// 失敗した tick は、コンテナの分を記録せずにエラーを返します。呼び出し側は次の tick へ進みます
 /// - 収集（コンテナ一覧の取得）に失敗した場合、前回の統計は変えません
+///   ホスト全体の値は、コンテナと関係なく記録します（record_tick）
 /// - ログへの追記に失敗した場合、キャッシュにも入れず、前回の統計も進めません
 ///   （ログとキャッシュの内容を揃え、増分を次に記録できた点に含めるため）
 ///
@@ -726,17 +739,22 @@ impl LoggerState {
 ///
 /// monotonic_millis は、統計を採った時点の単調時計の値です
 /// 時刻が進まない統計が続いたコンテナの経過時間を測るのに使います
+///
+/// host は、この tick で読んだホスト全体の値です（読み取った時点の単調時計の値つき）
+#[allow(clippy::too_many_arguments)]
 fn run_tick<W: FnOnce(&str) -> Result<(), error::Error>>(
     millis: u16,
     now_millis: Option<i64>,
     monotonic_millis: u64,
     collected: Result<Collected, error::Error>,
+    host: Option<host::HostReading>,
     state: &mut LoggerState,
     write_log: W,
     log_cache: &log_cache::SharedUsageCache,
 ) -> Result<bool, error::Error> {
     let result = record_tick(
-        millis, monotonic_millis, collected, state, write_log, log_cache,
+        millis, now_millis, monotonic_millis, collected, host,
+        state, write_log, log_cache,
     );
     if let Some(now_millis) = now_millis {
         log_cache.write()
@@ -747,38 +765,112 @@ fn run_tick<W: FnOnce(&str) -> Result<(), error::Error>>(
     result
 }
 
+/// 前回の読み取りとの差分から、ホスト全体の使用率を求めます
+/// 前回の読み取りが無い（起動後の最初の tick）、経過時間が 0、値が1つも無い場合は None です
+fn calc_host_usage(
+    current: &host::HostReading,
+    previous: Option<&host::HostReading>,
+) -> Option<host::HostUsage> {
+    let previous = previous?;
+    let elapsed = current.monotonic_millis.checked_sub(previous.monotonic_millis)
+        .filter(|elapsed| *elapsed > 0)?;
+    let usage = host::calc_host_usage(&current.stats, &previous.stats, elapsed);
+
+    (!usage.is_empty()).then_some(usage)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn record_tick<W: FnOnce(&str) -> Result<(), error::Error>>(
     millis: u16,
+    now_millis: Option<i64>,
     monotonic_millis: u64,
     collected: Result<Collected, error::Error>,
+    host: Option<host::HostReading>,
     state: &mut LoggerState,
     write_log: W,
     log_cache: &log_cache::SharedUsageCache,
 ) -> Result<bool, error::Error> {
-    let collected = collected?;
+    let host_usage = host.as_ref()
+        .and_then(|host| calc_host_usage(host, state.prev_host.as_ref()));
+
+    // 一覧を取れなかった tick でも、ホスト全体の値は記録する（エラーは最後に返す）
+    let (collected, collect_error) = match collected {
+        Ok(collected) => (Some(collected), None),
+        Err(e) => (None, Some(e)),
+    };
 
     // 起動後の最初の tick は前回の統計が無いので、何も記録されない
-    let stalled_elapsed = stalled_elapsed_millis(
-        state, &collected.stats, monotonic_millis,
-    );
-    let usages = calc_usages_with(
+    let stalled_elapsed = collected.as_ref()
+        .map(|collected| stalled_elapsed_millis(state, &collected.stats, monotonic_millis))
+        .unwrap_or_default();
+    let container_usages = collected.as_ref().and_then(|collected| calc_usages_with(
         millis, &collected.stats, &state.prev_stats, &stalled_elapsed,
-    );
+    ));
+    let usages = match (container_usages, host_usage) {
+        // コンテナの行の時刻を、ホスト全体の点にも使う
+        // ただし、その時刻ではホスト全体の点がキャッシュに入らない（最新の点より新しくない）なら、
+        // 行にホスト全体の値を付けない。時刻の進まないコンテナだけの tick では、行の時刻が
+        // Docker の古い時刻になり、直前のホストだけの行（壁時計の時刻）より前になりうる。
+        // 付けなかった値は記録されないので、下で前回の値を進めず、増分を次の点に含める
+        (Some(mut usages), host_usage) => {
+            let accepted = valid_time_millis(&usages.time).is_some_and(|time_ms|
+                log_cache.read()
+                    .expect("failed to get read lock for log_cache")
+                    .accepts_host_at(time_ms)
+            );
+            usages.host = host_usage.filter(|_| accepted);
+            Some(usages)
+        },
+        // 記録できるコンテナが無い tick は、ホスト全体だけの行にする
+        // 時刻は Docker の時刻が無いので、現在時刻（壁時計）を使う
+        // 時計が戻っていて、その時刻ではキャッシュに入らないなら、行を書かない（増分は次の点に含める）
+        (None, Some(host_usage)) => now_millis
+            .filter(|now_millis| log_cache.read()
+                .expect("failed to get read lock for log_cache")
+                .accepts_host_at(*now_millis))
+            .map(|now_millis| Usages {
+                time: time::millis_to_iso8601(now_millis),
+                millis,
+                usages: HashMap::new(),
+                host: Some(host_usage),
+            }),
+        (None, None) => None,
+    };
+
     if let Some(usages) = &usages {
         if let Err(e) = write_log(&usages.to_string()) {
             // 前回の統計を進めない。増分は、次に記録できた点に含まれる
-            forget_unlisted(state, &collected.listed);
+            if let Some(collected) = &collected {
+                forget_unlisted(state, &collected.listed);
+            }
             return Err(e);
         }
     }
-    carry_over_stats(state, collected, monotonic_millis, &stalled_elapsed);
-    let Some(usages) = usages else { return Ok(false); };
+    if let Some(collected) = collected {
+        carry_over_stats(state, collected, monotonic_millis, &stalled_elapsed);
+    }
+    // ホスト全体の前回の値は、求めた使用率を記録できたとき、
+    // または求めるものが無かったとき（最初の読み取りなど）に進める
+    // (求めたのに書けなかったら残し、その増分を次に記録できた点に含める)
+    let host_recorded = usages.as_ref().is_some_and(|usages| usages.host.is_some());
+    if host.is_some() && (host_usage.is_none() || host_recorded) {
+        state.prev_host = host;
+    }
 
-    let mut lock = log_cache.write()
-        .expect("failed to get write lock for log_cache");
-    store_usages(&usages, &mut lock);
+    let recorded = match &usages {
+        Some(usages) => {
+            let mut lock = log_cache.write()
+                .expect("failed to get write lock for log_cache");
+            store_usages(usages, &mut lock);
+            true
+        },
+        None => false,
+    };
 
-    Ok(true)
+    match collect_error {
+        Some(e) => Err(e),
+        None => Ok(recorded),
+    }
 }
 
 /// now_millis より後の、最初の tick の境界（エポックからのミリ秒）
@@ -907,23 +999,6 @@ fn rate_kb_per_s(
         .filter(|rate| rate.is_finite())
 }
 
-/// PSI の累計（µs）の差分を経過時間で割り、止まっていた時間の割合（%）にします
-/// µs / (ms × 1000) × 100 = µs / ms / 10
-///
-/// 累計が前回より小さい（コンテナの作り直しなど）場合は 0 です
-/// 読み取りの時刻のずれで 100% をわずかに超えることがあるので、100% で頭打ちにします
-fn pressure_percentage(
-    current: Option<u64>,
-    previous: Option<u64>,
-    elapsed_millis: u64,
-) -> Option<f32> {
-    current.zip(previous)
-        .map(|(a, b)| a.saturating_sub(b))
-        .map(|us| (us as f64 / elapsed_millis as f64 / 10_f64) as f32)
-        .filter(|p| p.is_finite())
-        .map(|p| p.min(100.0))
-}
-
 /// 前回の tick との差分から、1 tick 分の使用率を求めます
 ///
 /// 次のコンテナは、その tick では記録しません（次の tick から記録される）
@@ -1015,12 +1090,12 @@ fn calc_usages_with(
             .zip(stats.memory.available)
             .map(|(a,b)| ((a as f64) / (b as f64) * 100_f64) as f32)
             .filter(|p| p.is_finite());
-        let pressure_some = pressure_percentage(
+        let pressure_some = pressure::percentage(
             stats.cgroup.memory_pressure_some,
             prev_stats.cgroup.memory_pressure_some,
             elapsed_millis,
         );
-        let pressure_full = pressure_percentage(
+        let pressure_full = pressure::percentage(
             stats.cgroup.memory_pressure_full,
             prev_stats.cgroup.memory_pressure_full,
             elapsed_millis,
@@ -1079,7 +1154,7 @@ fn calc_usages_with(
 
     let (_, _, time) = tick_time.or(stalled_tick_time)?;
 
-    Some(Usages { time: time.to_string(), millis, usages })
+    Some(Usages { time: time.to_string(), millis, usages, host: None })
 }
 
 /// ログに1行追記します
@@ -1168,6 +1243,20 @@ fn store_usages(
             },
         );
     }
+    if let Some(host) = &usages.host {
+        log_cache.insert_host(log_cache::HostPoint {
+            time_ms,
+            cpu: host.cpu,
+            memory: host.memory,
+            swap: host.swap,
+            cpu_some: host.cpu_some,
+            cpu_full: host.cpu_full,
+            memory_some: host.memory_some,
+            memory_full: host.memory_full,
+            io_some: host.io_some,
+            io_full: host.io_full,
+        });
+    }
     // データが来なかったコンテナの古い点も、ここで捨てる
     log_cache.prune();
 
@@ -1226,12 +1315,19 @@ pub fn log_json(
                 None
             },
         };
+        // ホスト全体の値は、コンテナの収集（数秒かかりうる）より先に読む
+        // (コンテナが無い tick の行の時刻 now_millis に近づけるため)
+        let host = host::HostReading {
+            stats: host::read_host_stats(std::path::Path::new(host::PROC_ROOT)),
+            monotonic_millis: started.elapsed().as_millis() as u64,
+        };
         let collected = get_containers_stats(socket_path);
         let result = run_tick(
             tick.as_millis() as u16,
             now_millis,
             started.elapsed().as_millis() as u64,
             collected,
+            Some(host),
             &mut state,
             |line| log_daily(DAILY_LOG_PATH, line),
             log_cache,
@@ -1291,6 +1387,8 @@ fn json_to_usage(
                     }
                 }))
                 .collect(),
+        // 項目を足す前の行と、ホスト全体の値を求められなかった tick の行には無い
+        host: host::json_to_host_usage(&json["host"]),
     })
 }
 
@@ -2022,10 +2120,34 @@ mod tests {
             self.mono_millis += 10_000;
             let lines = &mut self.lines;
             run_tick(
-                TICK_MILLIS, now_millis, self.mono_millis, collected, &mut self.state,
+                TICK_MILLIS, now_millis, self.mono_millis, collected, None, &mut self.state,
                 |line| { lines.push(line.to_string()); Ok(()) },
                 &self.cache,
             )
+        }
+        /// ホスト全体の値も渡す。読み取った時点は、この tick の単調時計
+        fn tick_with_host(
+            &mut self,
+            now_millis: Option<i64>,
+            collected: Result<Collected, error::Error>,
+            host: host::HostStats,
+        ) -> Result<bool, error::Error> {
+            self.mono_millis += 10_000;
+            let lines = &mut self.lines;
+            let reading = host::HostReading {
+                stats: host, monotonic_millis: self.mono_millis,
+            };
+            run_tick(
+                TICK_MILLIS, now_millis, self.mono_millis, collected, Some(reading),
+                &mut self.state,
+                |line| { lines.push(line.to_string()); Ok(()) },
+                &self.cache,
+            )
+        }
+        fn host_cpu(&self) -> Vec<(String, Option<f32>)> {
+            self.cache.read().unwrap().host().iter()
+                .map(|p| (time::millis_to_iso8601(p.time_ms), p.cpu))
+                .collect()
         }
         fn writes(&self, name: &str) -> Vec<(String, Option<f32>)> {
             self.cache.read().unwrap().get(name).unwrap().iter()
@@ -2155,7 +2277,7 @@ mod tests {
 
         // ログへの追記に失敗した tick。キャッシュにも入れず、前回の統計も進めない
         let failed = run_tick(
-            TICK_MILLIS, None, 1_000_000, tick(50, 5_000_000), &mut logger.state,
+            TICK_MILLIS, None, 1_000_000, tick(50, 5_000_000), None, &mut logger.state,
             |_| Err("disk full (expected in this test)".into()),
             &logger.cache,
         );
@@ -2659,19 +2781,6 @@ mod tests {
             ("a-stuck", idle_stats("2026-01-01T00:00:19Z")),
         ]);
         assert!(calc_usages(TICK_MILLIS, &stuck, &prev).is_none());
-    }
-
-    #[test]
-    fn pressure_is_the_share_of_stalled_time() {
-        // 10 秒（10000 ms）のうち 0.5 秒（500000 µs）止まっていれば 5%
-        assert_eq!(pressure_percentage(Some(1_500_000), Some(1_000_000), 10_000), Some(5.0));
-        // 累計が戻った（コンテナの作り直しなど）ら 0
-        assert_eq!(pressure_percentage(Some(10), Some(1_000_000), 10_000), Some(0.0));
-        // 読み取りの時刻のずれで 100% を超えても、100% で頭打ち
-        assert_eq!(pressure_percentage(Some(10_200_000), Some(0), 10_000), Some(100.0));
-        // どちらかが無ければ null
-        assert_eq!(pressure_percentage(Some(1), None, 10_000), None);
-        assert_eq!(pressure_percentage(None, Some(1), 10_000), None);
     }
 
     #[test]
@@ -3594,5 +3703,209 @@ mod tests {
         let point = lock.get("web").unwrap()[0];
         assert_eq!(point.recv_kbps, Some(0.35));
         assert_eq!(point.send_kbps, Some(0.0));
+    }
+
+    // ---- ホスト全体 ----
+
+    /// busy が増え続け、PSI の some が 1 秒ずつ増えていくホスト
+    /// (10 秒ごとに読むと、CPU は 25%、PSI の some は 10%、full は 5%)
+    fn host_at(step: u64) -> host::HostStats {
+        let pressure = host::Pressure {
+            some: Some(step * 1_000_000), full: Some(step * 500_000),
+        };
+        host::HostStats {
+            cpu: Some(host::CpuTimes { busy: step * 250, total: step * 1000 }),
+            memory: host::parse_meminfo(
+                "MemTotal: 1000 kB\nMemAvailable: 600 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n",
+            ),
+            cpu_pressure: pressure,
+            memory_pressure: pressure,
+            io_pressure: pressure,
+        }
+    }
+
+    const HOST_25: &str = concat!(
+        r#""host":{"cpu":25.00,"memory":40.00,"swap":null,"#,
+        r#""cpuSome":10.00,"cpuFull":5.00,"memorySome":10.00,"memoryFull":5.00,"#,
+        r#""ioSome":10.00,"ioFull":5.00}"#,
+    );
+
+    #[test]
+    fn host_is_appended_to_the_container_line_with_its_time() {
+        let mut logger = Logger::new();
+        let tick = |second: u32| Ok(collected(vec![
+            ("web", written(&format!("2026-01-01T00:00:{:02}Z", second), 0)),
+        ]));
+        // 最初の tick は、コンテナもホストも記録しない
+        assert!(!logger.tick_with_host(None, tick(0), host_at(1)).unwrap());
+        assert!(logger.lines.is_empty());
+        assert!(logger.tick_with_host(None, tick(10), host_at(2)).unwrap());
+
+        // host は stats の後ろに付く。コンテナの部分は今までどおり
+        let line = &logger.lines[0];
+        assert!(line.starts_with(r#"{"time":"2026-01-01T00:00:10Z","millis":10000,"stats":{"web":"#));
+        assert!(line.ends_with(&format!("}}}},{}}}", HOST_25)), "{}", line);
+        // ホスト全体の点の時刻は、その行の時刻
+        assert_eq!(logger.host_cpu(), vec![
+            ("2026-01-01T00:00:10.000Z".to_string(), Some(25.0)),
+        ]);
+    }
+
+    #[test]
+    fn host_is_recorded_alone_when_no_container_is_recordable() {
+        let mut logger = Logger::new();
+        let now = BOUNDARY_MILLIS as i64;
+        assert!(!logger.tick_with_host(Some(now), Ok(collected(vec![])), host_at(1)).unwrap());
+        // コンテナが1つも無い: 時刻は現在時刻（壁時計）
+        assert!(logger.tick_with_host(
+            Some(now + 10_000), Ok(collected(vec![])), host_at(2),
+        ).unwrap());
+        assert_eq!(logger.lines, vec![format!(
+            r#"{{"time":"2026-01-01T00:00:10.000Z","millis":10000,"stats":{{}},{}}}"#,
+            HOST_25,
+        )]);
+        // 現在時刻が分からなければ、ホストだけの行は書けない。前回の値は進めない
+        assert!(!logger.tick_with_host(None, Ok(collected(vec![])), host_at(3)).unwrap());
+        assert_eq!(logger.lines.len(), 1);
+        assert_eq!(logger.state.prev_host.unwrap().stats, host_at(2));
+        // 次に書けた点は、最後に記録できた読み取りからの差分（20 秒分）で求める
+        assert!(logger.tick_with_host(
+            Some(now + 30_000), Ok(collected(vec![])), host_at(4),
+        ).unwrap());
+        assert_eq!(logger.host_cpu(), vec![
+            ("2026-01-01T00:00:10.000Z".to_string(), Some(25.0)),
+            ("2026-01-01T00:00:30.000Z".to_string(), Some(25.0)),
+        ]);
+        let last = logger.cache.read().unwrap().host().back().copied().unwrap();
+        assert_eq!(last.cpu_some, Some(10.0));
+    }
+
+    #[test]
+    fn host_is_recorded_even_when_containers_cannot_be_listed() {
+        let mut logger = Logger::new();
+        let now = BOUNDARY_MILLIS as i64;
+        logger.tick_with_host(Some(now), Ok(collected(vec![])), host_at(1)).unwrap();
+        let failed = logger.tick_with_host(
+            Some(now + 10_000),
+            Err("cannot list containers (expected in this test)".into()),
+            host_at(2),
+        );
+        // 一覧の失敗はエラーとして返るが、ホスト全体の点は記録される
+        assert!(failed.is_err());
+        assert_eq!(logger.lines.len(), 1);
+        assert_eq!(logger.host_cpu().len(), 1);
+    }
+
+    #[test]
+    fn host_is_not_advanced_when_the_log_cannot_be_written() {
+        let mut logger = Logger::new();
+        let now = BOUNDARY_MILLIS as i64;
+        logger.tick_with_host(Some(now), Ok(collected(vec![])), host_at(1)).unwrap();
+        let failed = run_tick(
+            TICK_MILLIS, Some(now + 10_000), 20_000, Ok(collected(vec![])),
+            Some(host::HostReading { stats: host_at(2), monotonic_millis: 20_000 }),
+            &mut logger.state,
+            |_| Err("disk full (expected in this test)".into()),
+            &logger.cache,
+        );
+        assert!(failed.is_err());
+        assert!(logger.cache.read().unwrap().host().is_empty());
+        assert_eq!(logger.state.prev_host.unwrap().stats, host_at(1));
+    }
+
+    #[test]
+    fn host_is_not_attached_to_a_line_with_a_stalled_container_time() {
+        // 全コンテナの Docker の時刻が 3 tick 続けて進まない場合
+        // 1・2 回目はホストだけの行（壁時計）、3 回目はコンテナの行が古い Docker の時刻で書かれる
+        let mut logger = Logger::new();
+        let now = BOUNDARY_MILLIS as i64;
+        let stalled = || Ok(collected(vec![("web", written("2026-01-01T00:00:00Z", 0))]));
+        logger.tick_with_host(Some(now), stalled(), host_at(1)).unwrap();
+        logger.tick_with_host(Some(now + 10_000), stalled(), host_at(2)).unwrap();
+        logger.tick_with_host(Some(now + 20_000), stalled(), host_at(3)).unwrap();
+        // 3 回目: コンテナの点は記録されるが、行の時刻（00:00:00）ではホストの点が入らないので付けない
+        assert!(logger.tick_with_host(Some(now + 30_000), stalled(), host_at(4)).unwrap());
+        let line = logger.lines.last().unwrap();
+        assert!(line.starts_with(r#"{"time":"2026-01-01T00:00:00Z""#), "{}", line);
+        assert!(!line.contains(r#""host""#), "{}", line);
+        // 前回の値は進めない（増分を次の点に含める）
+        assert_eq!(logger.state.prev_host.unwrap().stats, host_at(3));
+
+        // 次に時刻の進んだ tick で、2 tick 分（20 秒）の差分から 1 点を記録する
+        assert!(logger.tick_with_host(
+            Some(now + 40_000),
+            Ok(collected(vec![("web", written("2026-01-01T00:00:40Z", 0))])),
+            host_at(5),
+        ).unwrap());
+        assert_eq!(logger.host_cpu(), vec![
+            ("2026-01-01T00:00:10.000Z".to_string(), Some(25.0)),
+            ("2026-01-01T00:00:20.000Z".to_string(), Some(25.0)),
+            ("2026-01-01T00:00:40.000Z".to_string(), Some(25.0)),
+        ]);
+        let last = logger.cache.read().unwrap().host().back().copied().unwrap();
+        assert_eq!(last.cpu_some, Some(10.0));
+        assert_eq!(logger.state.prev_host.unwrap().stats, host_at(5));
+    }
+
+    #[test]
+    fn host_only_line_is_not_written_when_the_clock_goes_back() {
+        let mut logger = Logger::new();
+        let now = BOUNDARY_MILLIS as i64;
+        logger.tick_with_host(Some(now), Ok(collected(vec![])), host_at(1)).unwrap();
+        logger.tick_with_host(Some(now + 10_000), Ok(collected(vec![])), host_at(2)).unwrap();
+        // 時計が戻った: その時刻ではホストの点が入らないので、行を書かず、前回の値も進めない
+        assert!(!logger.tick_with_host(
+            Some(now + 5_000), Ok(collected(vec![])), host_at(3),
+        ).unwrap());
+        assert_eq!(logger.lines.len(), 1);
+        assert_eq!(logger.state.prev_host.unwrap().stats, host_at(2));
+    }
+
+    #[test]
+    fn unreadable_host_writes_nothing() {
+        // /proc を読めない環境: 値が1つも無いので、行に host を付けず、ホストだけの行も書かない
+        let mut logger = Logger::new();
+        let now = BOUNDARY_MILLIS as i64;
+        for i in 0..3 {
+            logger.tick_with_host(
+                Some(now + i * 10_000), Ok(collected(vec![])), host::HostStats::default(),
+            ).unwrap();
+        }
+        assert!(logger.lines.is_empty());
+        assert!(logger.cache.read().unwrap().host().is_empty());
+    }
+
+    #[test]
+    fn host_lines_are_restored_and_old_lines_have_no_host() {
+        let host_only = format!(
+            r#"{{"time":"2026-01-01T00:00:10.000Z","millis":10000,"stats":{{}},{}}}"#,
+            HOST_25,
+        );
+        let usages = json_to_usage(&json::parse(&host_only).unwrap()).unwrap();
+        assert!(usages.usages.is_empty());
+        assert_eq!(usages.host.unwrap().cpu, Some(25.0));
+        // 読んだものを書き出すと元の行に戻る
+        assert_eq!(usages.to_string(), host_only);
+
+        // host を足す前の行
+        let old_line = concat!(
+            r#"{"time":"2026-01-01T00:00:20Z","millis":10000,"stats":{"#,
+            r#""web":{"cpu":{"percentage":0.03,"total":3,"system":19860,"ncpu":2},"#,
+            r#""memory":{"percentage":3.64,"used":36696064,"available":1007222784},"#,
+            r#""io":{"readkB":4161,"writekB":48689,"readkBps":11,"writekBps":0},"#,
+            r#""net":{"recvkB":4,"sendkB":9,"recvkBps":33,"sendkBps":0}}}}"#,
+        );
+        assert!(json_to_usage(&json::parse(old_line).unwrap()).unwrap().host.is_none());
+
+        let log = format!("{}\r\n{}\r\n", host_only, old_line);
+        let (summary, cache) = restore(log.as_bytes(), 0);
+        assert_eq!(summary, RestoreSummary { lines: 2, restored: 2 });
+        let lock = cache.read().unwrap();
+        let host: Vec<_> = lock.host().iter().collect();
+        assert_eq!(host.len(), 1);
+        assert_eq!(time::millis_to_iso8601(host[0].time_ms), "2026-01-01T00:00:10.000Z");
+        assert_eq!(host[0].memory, Some(40.0));
+        assert_eq!(host[0].swap, None);
+        assert_eq!(lock.get("web").unwrap().len(), 1);
     }
 }
