@@ -76,6 +76,26 @@ export const HostMemoryChart = async ({
     swapDataset,
   ];
 
+  // core を内訳を足した版に上げた直後は、窓に内訳の無い (足す前の) 点が残る (最長 24 時間)。
+  // その区間は積み上げが描けないので、内訳の無い点についてだけ memory の値を折れ線で描く。
+  // core は memory と内訳を同じ時刻の点で返すので、添字で対応が取れる。
+  // 内訳の無い点が無ければ、この線は足さない (凡例にも出ない)
+  const memoryWithoutBreakdown = toPoints(memory).map((point, i) => ({
+    x: point.x,
+    y: used.v[i] === null ? point.y : null,
+  }));
+  if (memoryWithoutBreakdown.some((point) => point.y !== null)) {
+    datasets.push({
+      label: 'memory (before breakdown)',
+      data: memoryWithoutBreakdown,
+      borderDash: [1, 0],
+      // 積み上げに加えない
+      stack: 'memory-without-breakdown',
+      fill: false,
+      ...hostColor('memory'),
+    });
+  }
+
   return (
     <Chart
       className={clsx(className)}
