@@ -1,0 +1,85 @@
+name: CI
+
+# PR と main への push で、core（Rust）のビルド・テストと、web（Next.js）の型検査・ビルドを流す。
+# fork からの PR でも秘密を渡さない: トリガーは下の pull_request（base の権限で動く型は使わない）+ 読み取りだけの権限。
+# 回さないもの（今の main で落ちるため。既存コードを直してから足す）:
+#   - cargo clippy -- -D warnings / cargo fmt --check
+#   - pnpm lint（next lint は Next.js 16 に無い）
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# checkout に要る読み取り権限だけにする（リポジトリの既定の権限に頼らない）。
+permissions:
+  contents: read
+
+# 同一 ref の実行が重なったら古い方をキャンセル。
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: core
+
+    steps:
+      # 第三者の action はコミットの SHA で固定する。
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # rust-toolchain.toml も rust-version も無く、Dockerfile は rust:latest なので stable。
+      # 依存は json crate だけでビルドが軽いため、cargo のキャッシュは置かない。
+      - name: Install Rust (stable)
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: Build
+        run: cargo build --locked
+
+      # テストは docker のソケットや ./log/ に触れない（AGENTS.md）。
+      - name: Test
+        run: cargo test --locked
+
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # package.json に packageManager が無いので版をここで固定する。
+      # pnpm-workspace.yaml は pnpm 11 向けの allowBuilds（と pnpm 10 形式の onlyBuiltDependencies）を持つ。
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+        with:
+          version: 11.29.0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      # lockfile を固定して再現性を担保。
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      # core が居ないので、ビルド中に core への接続失敗（ECONNREFUSED）がログに出るが、ビルドは通る。
+      - name: Build
+        run: pnpm build
