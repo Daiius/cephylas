@@ -85,7 +85,8 @@ dev だけに要る設定は `compose.dev.yml` に置く。本番は `compose.de
   - 🔒 いずれにも `NEXT_PUBLIC_` を付けない。
 - **core は `main` への push で本番に出る**（2026-12-08 から）。`.github/workflows/build-push-core.yml` が
   `core/Dockerfile.prod`（release ビルドを distroless に載せる）からイメージを作り、コミットの SHA のタグで push したうえで、
-  `latest` を `main` の先頭のイメージに向ける。VPS の入れ替えの仕組みが `latest` を追いかけ、数分で入れ替える
+  `latest` を「`main` で core を最後に変えたコミット」のイメージに向ける。動くのは `core/` かこの workflow を変えた push だけで、
+  web や文書だけのマージでは core は入れ替わらない（再起動で収集が途切れない）。VPS の入れ替えの仕組みが `latest` を追いかけ、数分で入れ替える
   （入れ替えの仕組みと登録はこのリポジトリの外にある。疎通の確認が通らなければ前の版に戻る）。
   - 🔒 **`main` に入れたものは core も web も本番に出る。** 出したくない変更は `main` に入れない。
   - イメージは最終ステージで `GIT_COMMIT`（40 桁）を持つ。手でビルドしたイメージは `unknown` になる。

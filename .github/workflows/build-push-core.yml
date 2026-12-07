@@ -1,12 +1,17 @@
 name: Build and push core image
 
-# core（VPS のコンテナ）の本番イメージを main への push でビルドし、`<SHA>` のタグで push する。
+# core（VPS のコンテナ）の本番イメージを、core/ を変えた main への push でビルドし、`<SHA>` のタグで push する。
 # 本番の VPS は `latest` を追いかける（main に入った core は数分で本番に出る。prd/05 §本番の形）。
 # web は Vercel が出すので、ここでは扱わない。
 
 on:
   push:
     branches: [main]
+    # core に関係のないマージ（web・文書）では動かさない。動かすと latest のダイジェストが変わり（GIT_COMMIT が変わる）、
+    # VPS の追従が本番の core をそのたびに再起動する。下の promote の突き合わせ先も、同じパスで決める
+    paths:
+      - 'core/**'
+      - '.github/workflows/build-push-core.yml'
   workflow_dispatch:
     inputs:
       push:
@@ -63,7 +68,8 @@ jobs:
 
   # `latest`（本番が追いかけるタグ）を動かす job。ビルドと SHA のタグの push が済んだ回のあとに走る。
   # この job は「この回のコミット」ではなく、その時点の main の先頭 T に latest を突き合わせる:
-  #   - paths の絞りが無く、main への push は毎回ビルドされるので、latest が指すべき版は main の先頭 T
+  #   - ビルドは core/ とこの workflow を変えた push でだけ走るので、latest が指すべき版 T は、main の first-parent の履歴で
+  #     それらのパスを最後に変えたコミット（core に関係のないマージが続いても T は動かない）
   #   - T の SHA のタグのイメージがあれば、それに latest を向ける。無ければ（T のビルドがまだ終わっていない・失敗した）
   #     何もしない。T の回が終われば、その回が付ける。T のビルドが失敗していれば、T の回を再実行すれば付く（Summary に出る）
   #   どの回のこの job も同じ突き合わせをするので、古い回の再実行でも latest は戻らず、待っていた回が
@@ -83,8 +89,10 @@ jobs:
       contents: read
       packages: write
     steps:
-      # main の先頭はリモートに問い合わせる（git ls-remote）ので、履歴は要らない。
+      # T をパスで決めるので、main の履歴が要る。
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
 
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
@@ -115,10 +123,15 @@ jobs:
             return 2
           }
 
-          if ! head=$(git ls-remote --exit-code origin "refs/heads/$DEFAULT_BRANCH" | cut -f1) || [ -z "$head" ]; then
+          # この回の checkout より main が進んでいることがあるので、いまの main を取り直す
+          if ! git fetch --quiet origin "+refs/heads/$DEFAULT_BRANCH:refs/remotes/origin/$DEFAULT_BRANCH" \
+            || ! head=$(git rev-parse --verify "refs/remotes/origin/$DEFAULT_BRANCH") || [ -z "$head" ]; then
             fail "リモートの $DEFAULT_BRANCH の先頭を取得できない"
           fi
-          T=$head
+          # --first-parent: マージのコミットそのもの（main への push でビルドされた SHA）を選ぶ
+          if ! T=$(git log -1 --first-parent --format=%H "$head" -- core .github/workflows/build-push-core.yml) || [ -z "$T" ]; then
+            fail "$DEFAULT_BRANCH の履歴から、core を最後に変えたコミットを決められない"
+          fi
           cands=("$T")
 
           src='' src_digest=''
