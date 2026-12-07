@@ -453,10 +453,16 @@ fn write_host_json<W: std::fmt::Write>(
     kind: log_cache::HostKind,
 ) -> std::fmt::Result {
     let option = log_cache::DownsampleOption::default();
+    // 全系列で同じ点を選ぶ種別（メモリ。内訳を積み上げて描く）は、点を 1 回だけ選ぶ
+    let shared = kind.shared_reference()
+        .map(|reference| cache.host_downsample_with_gaps(&option, reference));
 
     out.write_char('{')?;
     for (j, (key, series)) in kind.series().iter().enumerate() {
-        let samples = cache.host_downsample_with_gaps(&option, *series);
+        let samples = match &shared {
+            Some(samples) => samples.clone(),
+            None => cache.host_downsample_with_gaps(&option, *series),
+        };
         if j > 0 { out.write_char(',')?; }
         write_series_json(out, key, &samples, |point| series.raw_value(point))?;
     }
@@ -3869,6 +3875,7 @@ mod tests {
             cpu_some: v, cpu_full: Some(0.0),
             memory_some: v, memory_full: Some(0.0),
             io_some: v, io_full: Some(0.0),
+            mem_used: v, mem_shared: v, mem_cache: v, mem_free: v,
         }
     }
 
@@ -3892,7 +3899,11 @@ mod tests {
         assert_eq!(
             body_of(&cache, "/host/usages/memory"),
             format!(
-                r#"{{"memory":{{{t},"v":[3.14,null,null,null]}},"swap":{{{t},"v":[null,null,null,null]}}}}"#,
+                concat!(
+                    r#"{{"memory":{{{t},"v":[3.14,null,null,null]}},"swap":{{{t},"v":[null,null,null,null]}},"#,
+                    r#""used":{{{t},"v":[3.14,null,null,null]}},"shared":{{{t},"v":[3.14,null,null,null]}},"#,
+                    r#""cache":{{{t},"v":[3.14,null,null,null]}},"free":{{{t},"v":[3.14,null,null,null]}}}}"#,
+                ),
                 t = t,
             ),
         );
@@ -3910,7 +3921,10 @@ mod tests {
         assert_eq!(body_of(&cache, "/host/usages/cpu"), r#"{"percentage":{"t":[],"v":[]}}"#);
         assert_eq!(
             body_of(&cache, "/host/usages/memory"),
-            r#"{"memory":{"t":[],"v":[]},"swap":{"t":[],"v":[]}}"#,
+            concat!(
+                r#"{"memory":{"t":[],"v":[]},"swap":{"t":[],"v":[]},"used":{"t":[],"v":[]},"#,
+                r#""shared":{"t":[],"v":[]},"cache":{"t":[],"v":[]},"free":{"t":[],"v":[]}}"#,
+            ),
         );
         let pressure = json::parse(&body_of(&cache, "/host/usages/pressure")).unwrap();
         assert_eq!(pressure.len(), 6);
@@ -3938,5 +3952,30 @@ mod tests {
                 assert_eq!(series["v"].len(), 512);
             }
         }
+    }
+
+    #[test]
+    fn host_memory_series_share_the_same_times() {
+        // 系列ごとに形が違っても、メモリの全系列は同じ時刻の点を返す（内訳を積み上げるため）
+        let cache = create_shared_cache();
+        {
+            let mut lock = cache.write().unwrap();
+            for i in 0..3000_i64 {
+                let v = |m: i64| Some((i * m % 17) as f32);
+                lock.insert_host(crate::log_cache::HostPoint {
+                    memory: v(1), swap: v(3), cpu_some: v(5), memory_some: v(7),
+                    mem_used: v(11), mem_shared: v(13), mem_cache: v(5), mem_free: v(7),
+                    ..host_point(BASE_MS + i * 10_000, v(1))
+                });
+            }
+        }
+        let parsed = json::parse(&body_of(&cache, "/host/usages/memory")).unwrap();
+        let times = parsed["memory"]["t"].dump();
+        for key in ["swap", "used", "shared", "cache", "free"] {
+            assert_eq!(parsed[key]["t"].dump(), times, "{}", key);
+        }
+        // 圧力は系列ごとに選ぶ（形が違えば、選ばれる時刻も違う）
+        let pressure = json::parse(&body_of(&cache, "/host/usages/pressure")).unwrap();
+        assert_ne!(pressure["cpuSome"]["t"].dump(), pressure["memorySome"]["t"].dump());
     }
 }

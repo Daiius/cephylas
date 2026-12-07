@@ -31,6 +31,12 @@ pub struct MemInfo {
     pub mem_available: Option<u64>,
     pub swap_total: Option<u64>,
     pub swap_free: Option<u64>,
+    /// 内訳（used / shared / buff/cache / free）用
+    pub mem_free: Option<u64>,
+    pub buffers: Option<u64>,
+    pub cached: Option<u64>,
+    pub s_reclaimable: Option<u64>,
+    pub shmem: Option<u64>,
 }
 
 /// PSI の some / full の累計（µs）
@@ -92,6 +98,11 @@ pub fn parse_meminfo(content: &str) -> MemInfo {
             "MemAvailable" => &mut info.mem_available,
             "SwapTotal" => &mut info.swap_total,
             "SwapFree" => &mut info.swap_free,
+            "MemFree" => &mut info.mem_free,
+            "Buffers" => &mut info.buffers,
+            "Cached" => &mut info.cached,
+            "SReclaimable" => &mut info.s_reclaimable,
+            "Shmem" => &mut info.shmem,
             _ => continue,
         };
         *target = rest.split_whitespace().next().and_then(|v| v.parse().ok());
@@ -135,6 +146,11 @@ pub struct HostUsage {
     pub memory_full: Option<f32>,
     pub io_some: Option<f32>,
     pub io_full: Option<f32>,
+    /// メモリの内訳（MemTotal に対する %。4 つの和が 100 になる）
+    pub mem_used: Option<f32>,
+    pub mem_shared: Option<f32>,
+    pub mem_cache: Option<f32>,
+    pub mem_free: Option<f32>,
 }
 
 impl HostUsage {
@@ -152,7 +168,8 @@ impl std::fmt::Display for HostUsage {
             "{{\"cpu\":{},\"memory\":{},\"swap\":{},\
               \"cpuSome\":{},\"cpuFull\":{},\
               \"memorySome\":{},\"memoryFull\":{},\
-              \"ioSome\":{},\"ioFull\":{}}}",
+              \"ioSome\":{},\"ioFull\":{},\
+              \"memUsed\":{},\"memShared\":{},\"memCache\":{},\"memFree\":{}}}",
             option_to_string(self.cpu),
             option_to_string(self.memory),
             option_to_string(self.swap),
@@ -162,6 +179,10 @@ impl std::fmt::Display for HostUsage {
             option_to_string(self.memory_full),
             option_to_string(self.io_some),
             option_to_string(self.io_full),
+            option_to_string(self.mem_used),
+            option_to_string(self.mem_shared),
+            option_to_string(self.mem_cache),
+            option_to_string(self.mem_free),
         )
     }
 }
@@ -185,6 +206,28 @@ fn cpu_percentage(current: CpuTimes, previous: CpuTimes) -> Option<f32> {
     ratio_percentage(busy, total).map(|p| p.min(100.0))
 }
 
+/// メモリの内訳（MemTotal に対する %）: (used, shared, buff/cache, free)
+///
+/// `free` コマンドと同じ分け方で、4 つの和が MemTotal になります
+/// - free: MemFree
+/// - buff/cache: Buffers + Cached + SReclaimable のうち、Shmem を除いた分（解放できる）
+/// - shared: Shmem（tmpfs・共有メモリ。Cached に数えられるが、解放できない）
+/// - used: 残り（MemTotal − MemFree − Buffers − Cached − SReclaimable）
+/// 必要な項目が 1 つでも無い・MemTotal が 0 なら、すべて None です
+fn memory_breakdown(memory: &MemInfo) -> Option<(f32, f32, f32, f32)> {
+    let total = memory.mem_total.filter(|total| *total > 0)?;
+    let free = memory.mem_free?.min(total);
+    let cache_all = memory.buffers?
+        .saturating_add(memory.cached?)
+        .saturating_add(memory.s_reclaimable?)
+        .min(total - free);
+    let shared = memory.shmem?.min(cache_all);
+    let used = total - free - cache_all;
+    let pct = |v: u64| ratio_percentage(v, total);
+
+    Some((pct(used)?, pct(shared)?, pct(cache_all - shared)?, pct(free)?))
+}
+
 /// 前回の読み取りとの差分から、ホスト全体の使用率を求めます
 /// elapsed_millis は、前回の読み取りから今回までの、core の単調時計での経過時間です
 ///
@@ -203,6 +246,7 @@ pub fn calc_host_usage(
     let (memory_some, memory_full) =
         pressure_of(current.memory_pressure, previous.memory_pressure);
     let (io_some, io_full) = pressure_of(current.io_pressure, previous.io_pressure);
+    let breakdown = memory_breakdown(memory);
 
     HostUsage {
         cpu: current.cpu.zip(previous.cpu)
@@ -220,6 +264,10 @@ pub fn calc_host_usage(
         memory_full,
         io_some,
         io_full,
+        mem_used: breakdown.map(|b| b.0),
+        mem_shared: breakdown.map(|b| b.1),
+        mem_cache: breakdown.map(|b| b.2),
+        mem_free: breakdown.map(|b| b.3),
     }
 }
 
@@ -239,6 +287,11 @@ pub fn json_to_host_usage(json: &json::JsonValue) -> Option<HostUsage> {
         memory_full: json["memoryFull"].as_f32(),
         io_some: json["ioSome"].as_f32(),
         io_full: json["ioFull"].as_f32(),
+        // 内訳を足す前の行には無い（null として復元する）
+        mem_used: json["memUsed"].as_f32(),
+        mem_shared: json["memShared"].as_f32(),
+        mem_cache: json["memCache"].as_f32(),
+        mem_free: json["memFree"].as_f32(),
     })
 }
 
@@ -295,8 +348,43 @@ SwapFree:        1572861 kB
             mem_available: Some(500_000),
             swap_total: Some(2_097_148),
             swap_free: Some(1_572_861),
+            mem_free: Some(100_000),
+            buffers: Some(10_000),
+            ..MemInfo::default()
         });
         assert_eq!(parse_meminfo(""), MemInfo::default());
+    }
+
+    #[test]
+    fn memory_breakdown_follows_free_and_sums_to_100() {
+        let meminfo = "\
+MemTotal:        1000000 kB
+MemFree:          200000 kB
+MemAvailable:     550000 kB
+Buffers:           20000 kB
+Cached:           300000 kB
+SwapCached:            0 kB
+Shmem:             50000 kB
+SReclaimable:      30000 kB
+";
+        let info = parse_meminfo(meminfo);
+        assert_eq!(info.cached, Some(300_000));
+        assert_eq!(info.s_reclaimable, Some(30_000));
+        assert_eq!(info.shmem, Some(50_000));
+        // used = 1000000 − 200000 − (20000 + 300000 + 30000) = 450000
+        // buff/cache = 350000 − Shmem 50000 = 300000
+        assert_eq!(memory_breakdown(&info), Some((45.0, 5.0, 30.0, 20.0)));
+
+        // 項目が 1 つでも無ければ、内訳は出さない（MEMINFO には Cached が無い）
+        assert_eq!(memory_breakdown(&parse_meminfo(MEMINFO)), None);
+        // 値が食い違っていても、各段は 0 以上で、和は MemTotal を超えない
+        let odd = "MemTotal: 100 kB\nMemFree: 80 kB\nBuffers: 0 kB\nCached: 50 kB\n\
+                   SReclaimable: 0 kB\nShmem: 60 kB\n";
+        assert_eq!(memory_breakdown(&parse_meminfo(odd)), Some((0.0, 20.0, 0.0, 80.0)));
+        // MemTotal が 0
+        let zero = "MemTotal: 0 kB\nMemFree: 0 kB\nBuffers: 0 kB\nCached: 0 kB\n\
+                    SReclaimable: 0 kB\nShmem: 0 kB\n";
+        assert_eq!(memory_breakdown(&parse_meminfo(zero)), None);
     }
 
     fn stats(cpu: (u64, u64), meminfo: &str, pressure: u64) -> HostStats {
@@ -329,6 +417,8 @@ SwapFree:        1572861 kB
             memory_full: Some(5.0),
             io_some: Some(10.0),
             io_full: Some(5.0),
+            // MEMINFO は Cached などを持たないので、内訳は求めない
+            ..HostUsage::default()
         });
     }
 
@@ -369,15 +459,34 @@ SwapFree:        1572861 kB
             memory_full: Some(0.25),
             io_some: Some(3.0),
             io_full: Some(2.0),
+            mem_used: Some(30.0),
+            mem_shared: Some(1.5),
+            mem_cache: Some(40.0),
+            mem_free: Some(28.5),
         };
         let line = usage.to_string();
         assert_eq!(line, concat!(
             r#"{"cpu":12.50,"memory":40.25,"swap":null,"#,
             r#""cpuSome":1.00,"cpuFull":0.00,"memorySome":0.50,"memoryFull":0.25,"#,
-            r#""ioSome":3.00,"ioFull":2.00}"#,
+            r#""ioSome":3.00,"ioFull":2.00,"#,
+            r#""memUsed":30.00,"memShared":1.50,"memCache":40.00,"memFree":28.50}"#,
         ));
         assert_eq!(json_to_host_usage(&json::parse(&line).unwrap()), Some(usage));
         assert_eq!(json_to_host_usage(&json::JsonValue::Null), None);
+
+        // 内訳を足す前の行も読める（内訳は null）
+        let old = concat!(
+            r#"{"cpu":12.50,"memory":40.25,"swap":null,"#,
+            r#""cpuSome":1.00,"cpuFull":0.00,"memorySome":0.50,"memoryFull":0.25,"#,
+            r#""ioSome":3.00,"ioFull":2.00}"#,
+        );
+        assert_eq!(
+            json_to_host_usage(&json::parse(old).unwrap()),
+            Some(HostUsage {
+                mem_used: None, mem_shared: None, mem_cache: None, mem_free: None,
+                ..usage
+            }),
+        );
     }
 
     /// 一時ディレクトリに /proc の形を作って読む（./log/ には書かない）
