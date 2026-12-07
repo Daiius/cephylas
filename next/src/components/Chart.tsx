@@ -171,7 +171,9 @@ export const Chart = ({
         </div>
       )}
       <MiniLegend datasets={datasets} colorOf={colorOf} />
-      <div className='w-full h-[75svh]'>
+      {/* 高さは固定値。画面の高さに比例させると、縦長の画面ほど 1 枚が伸びて全体を見渡せない。
+          SP (幅 640px 未満) は 280px、それ以上は 420px。 */}
+      <div className='w-full h-[280px] sm:h-[420px]'>
         <canvas
           ref={refCanvas}
           id={chartId}
