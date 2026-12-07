@@ -99,6 +99,7 @@ Docker Engine API は使わない。
 |---|---|
 | `/proc/stat` の先頭の `cpu` 行 | 全 CPU の合計の積算時間（USER_HZ） |
 | `/proc/meminfo` の `MemTotal` / `MemAvailable` / `SwapTotal` / `SwapFree` | メモリと swap の量（kB） |
+| `/proc/meminfo` の `MemFree` / `Buffers` / `Cached` / `SReclaimable` / `Shmem` | メモリの内訳（kB） |
 | `/proc/pressure/cpu` / `memory` / `io` の `some` 行と `full` 行の `total=` | 止まっていた時間の累計（µs） |
 
 - **マウントは要らない。** コンテナの中でも、これらのファイルはホストの値を返す
@@ -202,6 +203,7 @@ tick が 1 回飛んで前回から 20 秒空いた場合も、速度は 20 秒�
 | ホストの CPU | `Δbusy / Δtotal × 100`（busy = total − idle − iowait） | %（0〜100） |
 | ホストのメモリ | `(MemTotal − MemAvailable) / MemTotal × 100` | % |
 | ホストの swap | `(SwapTotal − SwapFree) / SwapTotal × 100` | % |
+| ホストのメモリの内訳（used / shared / buff/cache / free） | 各量 / `MemTotal × 100`（下記） | %（4 つの和が 100） |
 | ホストの PSI（cpu / memory / io の some / full） | `Δtotal（µs） / 経過ミリ秒 / 10` | % |
 
 値の定義は **`docker stats` に合わせる。**
@@ -310,6 +312,15 @@ tick なら、ホスト全体だけの行を書く（§ログ形式）。どち�
 - **メモリと swap は差分を取らない瞬間値である。** メモリの使用量は `MemTotal − MemAvailable`
   （回収しやすいページキャッシュを除いた量。カーネルの見積もり）である。
   **swap が無いホスト（`SwapTotal` が 0）では、swap は `null` である。**
+- **メモリの内訳は `free` コマンドと同じ分け方である。** 4 つの和が `MemTotal` になる。
+  - free = `MemFree`
+  - buff/cache = `Buffers + Cached + SReclaimable − Shmem`（必要になれば解放できる分）
+  - shared = `Shmem`（tmpfs・共有メモリ。`Cached` に数えられるが、解放できないので分ける）
+  - used = `MemTotal − MemFree − Buffers − Cached − SReclaimable`（残り）
+  - 値が食い違っていても各段は 0 以上にする（buff/cache 全体は `MemTotal − MemFree`、shared は
+    buff/cache 全体を上限にする）。必要な項目が 1 つでも無い・`MemTotal` が 0 なら、4 つとも `null` である。
+  - used は「メモリ」（`MemTotal − MemAvailable`）と一致しない。`MemAvailable` は buff/cache のうち
+    実際に解放できる量をカーネルが見積もった値で、used + shared に近いが同じではない。
 - **PSI** の求め方は、コンテナのメモリの PSI と同じである（差分を経過時間で割る。100 % で頭打ち。
   累計が戻ったら 0。どちらかの値が無ければ `null`）。`some` は 1 つでもタスクが止まっていた時間、
   `full` は全タスクが止まっていた時間である。⚠ ホスト全体の cpu の `full` は、カーネルが常に 0 を出す
@@ -343,7 +354,8 @@ tick なら、ホスト全体だけの行を書く（§ログ形式）。どち�
 {"time":"2026-01-01T00:00:10.023034093Z","millis":10000,"stats":{ ... },
  "host":{"cpu":12.50,"memory":40.25,"swap":null,
          "cpuSome":1.00,"cpuFull":0.00,"memorySome":0.50,"memoryFull":0.25,
-         "ioSome":3.00,"ioFull":2.00}}
+         "ioSome":3.00,"ioFull":2.00,
+         "memUsed":30.00,"memShared":1.50,"memCache":40.00,"memFree":28.50}}
 ```
 
 記録できるコンテナが 1 つも無い tick（コンテナが 1 つも動いていない、一覧の取得に失敗した）は、
@@ -373,7 +385,9 @@ tick なら、ホスト全体だけの行を書く（§ログ形式）。どち�
   復元は、整数の行と小数の行のどちらも受け付ける（§キャッシュ）。
 - `host` はホスト全体の使用率（すべて %、小数 2 桁）である（§ホスト全体の算出）。
   キーは `cpu` / `memory` / `swap` / `cpuSome` / `cpuFull` / `memorySome` / `memoryFull` /
-  `ioSome` / `ioFull` の順に出す。求められなかった値は `null` である。
+  `ioSome` / `ioFull` / `memUsed` / `memShared` / `memCache` / `memFree` の順に出す。
+  求められなかった値は `null` である。
+  - **メモリの内訳（`memUsed` など 4 項目）の無い（足す前に書かれた）`host` も読める。** 4 項目は `null` として復元する。
   - ホスト全体の値を求められなかった tick（起動後の最初の tick、値が 1 つも読めない環境）は、
     `host` を出さない。**`host` の無い（足す前に書かれた）行も読める。** その行からはホスト全体の点を
     復元しない。
@@ -414,8 +428,8 @@ core 自身はファイルを切り詰めも削除もしない。ローテーシ
 
 - **1 tick・1 コンテナを 1 つの小さな構造体にまとめる**（`UsagePoint`）。コンテナごとに
   `VecDeque` を 1 本持つ。
-- **ホスト全体の系列は別に 1 本持つ**（`HostPoint`。時刻と 9 つの値。`Option<f32>`、80 バイト。
-  24 時間分で約 0.7MB）。窓・上限・時刻の昇順の規則はコンテナの系列と同じである。
+- **ホスト全体の系列は別に 1 本持つ**（`HostPoint`。時刻と 13 の値。`Option<f32>`、112 バイト。
+  24 時間分で約 1MB）。窓・上限・時刻の昇順の規則はコンテナの系列と同じである。
   ログの 1 行（1 tick）に、ホスト全体の点は 1 つまでである。
 - 持つのは時刻と表示に使う値だけである（CPU / メモリの `percentage`、
   IO の `readkBps` / `writekBps`、ネットワークの `recvkBps` / `sendkBps`、
@@ -561,20 +575,27 @@ web が使うのは前の 2 つである（[03](./03-web.md) §データ取得�
 | パス | 系列名 | 値の単位 |
 |---|---|---|
 | `/host/usages/cpu` | `percentage` | % |
-| `/host/usages/memory` | `memory` / `swap` | % |
+| `/host/usages/memory` | `memory` / `swap` / `used` / `shared` / `cache` / `free` | % |
 | `/host/usages/pressure` | `cpuSome` / `cpuFull` / `memorySome` / `memoryFull` / `ioSome` / `ioFull` | % |
 
 レスポンスは 1 つのオブジェクトで、**系列名 → 系列**である（コンテナ名の段が無い）。
 
 ```json
 { "memory": { "t": [1767225610023, 1767225620031], "v": [40.25, 40.31] },
-  "swap":   { "t": [1767225610023, 1767225620031], "v": [null, null] } }
+  "swap":   { "t": [1767225610023, 1767225620031], "v": [null, null] },
+  "used":   { "t": [1767225610023, 1767225620031], "v": [30.00, 30.10] },
+  "shared": { "t": [1767225610023, 1767225620031], "v": [1.50, 1.50] },
+  "cache":  { "t": [1767225610023, 1767225620031], "v": [40.00, 39.95] },
+  "free":   { "t": [1767225610023, 1767225620031], "v": [28.50, 28.45] } }
 ```
 
 （`/host/usages/memory` の例。実際は空白を含まない）
 
 - 系列の形（`t` と `v`、小数 2 桁、`null`、有限でない値の扱い）、間引き（系列ごとに独立、最大 512 点）、
   **途切れの目印**は `/usages/{kind}` と同じである。
+- **ただし `/host/usages/memory` は、全系列で同じ点（時刻）を返す。** web が内訳を積み上げて描くため
+  （系列ごとに選ぶ時刻がずれると積み上がらない）。点は `memory` の系列で LTTB により 1 回だけ選び、
+  ほかの系列はその点の値を返す。そのため `memory` 以外の系列は、その系列で選んだ場合より形の再現が粗くなりうる。
 - 系列名は上の表の順に出力する。
 - **ホスト全体の点が 1 つも無いときも、系列名ごとに空の配列を返す**（`{"percentage":{"t":[],"v":[]}}`）。
   `{}` にはしない。

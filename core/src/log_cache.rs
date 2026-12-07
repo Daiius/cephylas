@@ -43,7 +43,7 @@ impl Timed for UsagePoint {
 }
 
 /// 1 tick 分の、ホスト全体の記録（値はすべて %）
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct HostPoint {
     pub time_ms: i64,
     pub cpu: Option<f32>,
@@ -55,6 +55,10 @@ pub struct HostPoint {
     pub memory_full: Option<f32>,
     pub io_some: Option<f32>,
     pub io_full: Option<f32>,
+    pub mem_used: Option<f32>,
+    pub mem_shared: Option<f32>,
+    pub mem_cache: Option<f32>,
+    pub mem_free: Option<f32>,
 }
 
 impl Timed for HostPoint {
@@ -73,6 +77,10 @@ pub enum HostSeries {
     MemoryFull,
     IoSome,
     IoFull,
+    MemUsed,
+    MemShared,
+    MemCache,
+    MemFree,
 }
 
 impl HostSeries {
@@ -88,6 +96,10 @@ impl HostSeries {
             HostSeries::MemoryFull => point.memory_full,
             HostSeries::IoSome => point.io_some,
             HostSeries::IoFull => point.io_full,
+            HostSeries::MemUsed => point.mem_used,
+            HostSeries::MemShared => point.mem_shared,
+            HostSeries::MemCache => point.mem_cache,
+            HostSeries::MemFree => point.mem_free,
         }
     }
 }
@@ -118,6 +130,10 @@ impl HostKind {
             HostKind::Memory => &[
                 ("memory", HostSeries::Memory),
                 ("swap", HostSeries::Swap),
+                ("used", HostSeries::MemUsed),
+                ("shared", HostSeries::MemShared),
+                ("cache", HostSeries::MemCache),
+                ("free", HostSeries::MemFree),
             ],
             HostKind::Pressure => &[
                 ("cpuSome", HostSeries::CpuSome),
@@ -127,6 +143,18 @@ impl HostKind {
                 ("ioSome", HostSeries::IoSome),
                 ("ioFull", HostSeries::IoFull),
             ],
+        }
+    }
+
+    /// 全系列で同じ点を選ぶ場合の、間引きの基準にする系列
+    ///
+    /// メモリは内訳を積み上げて描くので、系列ごとに選ぶ点（時刻）がずれると積み上がらない
+    /// 全系列で同じ時刻を返すため、メモリの使用率（memory）で 1 回だけ点を選びます
+    /// None なら、系列ごとに独立して選びます
+    pub fn shared_reference(self) -> Option<HostSeries> {
+        match self {
+            HostKind::Memory => Some(HostSeries::Memory),
+            HostKind::Cpu | HostKind::Pressure => None,
         }
     }
 }
@@ -1207,6 +1235,10 @@ mod tests {
             memory_full: Some(value),
             io_some: Some(value),
             io_full: Some(value),
+            mem_used: Some(value),
+            mem_shared: Some(value),
+            mem_cache: Some(value),
+            mem_free: Some(value),
         }
     }
 
@@ -1216,8 +1248,8 @@ mod tests {
 
     #[test]
     fn host_point_is_small() {
-        // 時刻 8 + Option<f32> 8 × 9（24 時間で約 0.7MB）
-        assert_eq!(std::mem::size_of::<HostPoint>(), 80);
+        // 時刻 8 + Option<f32> 8 × 13（24 時間で約 1MB）
+        assert_eq!(std::mem::size_of::<HostPoint>(), 112);
     }
 
     #[test]
@@ -1286,11 +1318,22 @@ mod tests {
         assert_eq!(HostKind::from_path("memory"), Some(HostKind::Memory));
         assert_eq!(HostKind::from_path("pressure"), Some(HostKind::Pressure));
         assert_eq!(HostKind::from_path("io"), None);
-        let p = HostPoint { swap: Some(3.0), io_full: Some(9.0), ..host_point(0, 1.0) };
+        let p = HostPoint {
+            swap: Some(3.0), io_full: Some(9.0),
+            mem_used: Some(4.0), mem_shared: Some(5.0), mem_cache: Some(6.0), mem_free: Some(7.0),
+            ..host_point(0, 1.0)
+        };
         let keys: Vec<(&str, Option<f32>)> = HostKind::Memory.series().iter()
             .map(|(key, series)| (*key, series.raw_value(&p)))
             .collect();
-        assert_eq!(keys, vec![("memory", Some(1.0)), ("swap", Some(3.0))]);
+        assert_eq!(keys, vec![
+            ("memory", Some(1.0)), ("swap", Some(3.0)),
+            ("used", Some(4.0)), ("shared", Some(5.0)), ("cache", Some(6.0)), ("free", Some(7.0)),
+        ]);
+        // メモリだけは全系列で同じ点を選ぶ（内訳を積み上げるため）
+        assert_eq!(HostKind::Memory.shared_reference(), Some(HostSeries::Memory));
+        assert_eq!(HostKind::Cpu.shared_reference(), None);
+        assert_eq!(HostKind::Pressure.shared_reference(), None);
         let keys: Vec<&str> = HostKind::Pressure.series().iter().map(|(k, _)| *k).collect();
         assert_eq!(keys, vec!["cpuSome", "cpuFull", "memorySome", "memoryFull", "ioSome", "ioFull"]);
         assert_eq!(HostSeries::IoFull.raw_value(&p), Some(9.0));

@@ -31,6 +31,13 @@ export type ChartProps = {
   className?: string;
   /** タイトルの横に置く操作 (表示の切り替えなど) */
   titleAddon?: ReactNode;
+  /**
+   * 縦軸を積み上げにする。データセットの stack が同じものどうしが積み上がる。
+   * 積み上げるデータセットは、同じ時刻 (x) の点を持つこと (時刻が合わない点は積み上がらない)。
+   */
+  stacked?: boolean;
+  /** 縦軸の上限。省略すると自動 */
+  yMax?: number;
 };
 
 export const Chart = ({
@@ -40,6 +47,8 @@ export const Chart = ({
   yLabel,
   className,
   titleAddon,
+  stacked = false,
+  yMax,
 }: ChartProps) => {
   const refCanvas = useRef<HTMLCanvasElement | null>(null);
   const refChart = useRef<ChartJs<'line', TimedSeries> | null>(null);
@@ -134,6 +143,8 @@ export const Chart = ({
           },
           y: {
             min: 0,
+            max: yMax,
+            stacked,
             title: yLabel ? { display: true, text: yLabel } : undefined,
           },
         },

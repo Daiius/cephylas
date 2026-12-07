@@ -141,7 +141,7 @@ Host のチャートの Server Component（`HostCpuChart.tsx` など）は、系
   `min` / `max` でなく suggested にするのは、`bounds: 'ticks'` の広げる動きを残すためで、
   全チャートが同じ範囲から広げるので目盛も揃う。横軸はエポックからのミリ秒なので、
   日付をまたぐ範囲も特別な扱いなしに揃う。点が 1 つも無いチャートは登録しない。
-- **縦軸は 0 始まり**で、上限は自動である。
+- **縦軸は 0 始まり**で、上限は自動である（ホストのメモリの積み上げだけは 100 に固定する。§ホスト全体のチャート）。
 - **データが途切れていた区間は、線が切れる。** コンテナや core が止まっていた間を、
   前後の点を結ぶ直線で埋めない。core が `/usages/{kind}` の途切れの位置に `null` の点
   （目印）を挟んでおり（[02](./02-core.md) §REST API（現行）の途切れの目印）、
@@ -175,7 +175,7 @@ Host のチャートの Server Component（`HostCpuChart.tsx` など）は、系
 | チャート | タイトル | データセット |
 |---|---|---|
 | CPU | `Host CPU usage (%)` | `cpu` の 1 本 |
-| メモリ | `Host memory usage (%) — solid: memory, dashed: swap` | `memory`（実線）と `swap`（破線） |
+| メモリ | `Host memory usage (%) — stacked: used / shared / buff/cache / free, dashed: swap` | 内訳の 4 つの積み上げ面と、`swap`（破線） |
 | PSI | `Host pressure (%) — solid: some, dashed: full` | cpu / memory / io の some（実線）と、memory / io の full（破線）。計 5 本。cpu の full は、ホスト全体ではカーネル 5.13 以降常に 0 なので描かない（API は返す） |
 
 - **データセットは `containerName` を持たない。** そのため、フィルタ（§凡例兼フィルタ）の対象にならず、
@@ -187,6 +187,19 @@ Host のチャートの Server Component（`HostCpuChart.tsx` など）は、系
   そのコンテナとは関係が無い。
 - 上端の凡例は、データセットごとに線の色と線種（実線 / 破線）を示す、押せない項目である（§凡例兼フィルタ）。
 - swap が無いホストでは、`swap` の系列は全点が `null` で、線は描かれない。
+- **メモリは内訳の積み上げ面で描く**（[02](./02-core.md) §ホスト全体の算出）。下から used（緑）・
+  shared（水色）・buff/cache（黄）・free（灰）で、和は 100% である。色は `memoryBreakdownColor` で固定する。
+  4 つのデータセットは同じ `stack` を持ち、`fill: 'stack'` で 1 つ下の面との間を塗る。swap は別の `stack`
+  に置き、積み上げに加えない。縦軸は積み上げ（`stacked`）で、上限は 100 に固定する。
+  - 積み上げは、4 系列が同じ時刻の点を持つことに頼る。core の `/host/usages/memory` が全系列で同じ点を
+    返す（[02](./02-core.md) §ホスト全体の API）。
+  - **内訳を返さない（古い）core、または内訳を読めないホスト（`used` の全点が `null`）では、** これまでどおり
+    `memory`（実線）と `swap`（破線）の折れ線で描く（タイトルも `— solid: memory, dashed: swap`）。
+    web が core より先に本番に出ても、チャートは壊れない。
+  - **内訳の無い点と有る点が混ざる間**（core を内訳を足した版に上げた直後。窓が 24 時間なので最長 24 時間）は、
+    積み上げで描いたうえで、**内訳の無い点についてだけ `memory` の値を折れ線（`memory (before breakdown)`）で足す。**
+    積み上げには加えない（別の `stack`、`fill: false`）。core は `memory` と内訳を同じ時刻の点で返すので、
+    点の対応は添字で取る。内訳の無い点が窓から無くなれば、この線と凡例は出なくなる。
 
 ⚠ データセットが変わるたびに Chart.js のインスタンスを作り直している。
 フィルタの切り替えと色の変更（§色）は作り直さず、`update('none')` で反映する。

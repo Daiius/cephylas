@@ -1255,6 +1255,10 @@ fn store_usages(
             memory_full: host.memory_full,
             io_some: host.io_some,
             io_full: host.io_full,
+            mem_used: host.mem_used,
+            mem_shared: host.mem_shared,
+            mem_cache: host.mem_cache,
+            mem_free: host.mem_free,
         });
     }
     // データが来なかったコンテナの古い点も、ここで捨てる
@@ -3727,7 +3731,9 @@ mod tests {
     const HOST_25: &str = concat!(
         r#""host":{"cpu":25.00,"memory":40.00,"swap":null,"#,
         r#""cpuSome":10.00,"cpuFull":5.00,"memorySome":10.00,"memoryFull":5.00,"#,
-        r#""ioSome":10.00,"ioFull":5.00}"#,
+        r#""ioSome":10.00,"ioFull":5.00,"#,
+        // host_at の meminfo は内訳の項目を持たない
+        r#""memUsed":null,"memShared":null,"memCache":null,"memFree":null}"#,
     );
 
     #[test]

@@ -65,6 +65,25 @@ const hostPalette = {
 
 export type HostResource = keyof typeof hostPalette;
 
+// ホストのメモリの内訳 (積み上げ面) の色。下から used / shared / buff/cache / free。
+// 使っている分 (used・shared) を濃く、解放できる分・空きを薄くする。
+const memoryBreakdownPalette = {
+  used: '#59a14f',   // green (memory と同じ)
+  shared: '#76b7b2', // teal
+  cache: '#edc948',  // yellow
+  free: '#bab0ac',   // gray
+} as const;
+
+export type MemoryBreakdown = keyof typeof memoryBreakdownPalette;
+
+/** メモリの内訳の面に当てる色 (塗りは半透明)。 */
+export const memoryBreakdownColor = (
+  part: MemoryBreakdown,
+): { borderColor: string; backgroundColor: string } => ({
+  borderColor: memoryBreakdownPalette[part],
+  backgroundColor: hexToRgba(memoryBreakdownPalette[part], 0.5),
+});
+
 /** ホスト全体のデータセットに当てる色。Chart.js の dataset にそのまま展開できる形。 */
 export const hostColor = (
   resource: HostResource,

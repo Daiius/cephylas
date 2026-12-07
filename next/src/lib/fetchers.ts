@@ -51,7 +51,16 @@ export type Usages<K extends UsageKind> = z.infer<(typeof usagesSchemas)[K]>;
 const hostUsagesSchemas = {
   cpu: z.object({ percentage: seriesSchema }),
   // memory はメモリの使用率、swap は swap の使用率 (swap が無いホストでは全点 null)
-  memory: z.object({ memory: seriesSchema, swap: seriesSchema }),
+  // used / shared / cache / free はメモリの内訳 (和が 100)。4 系列と memory・swap は同じ時刻の点を持つ。
+  // 内訳を返さない古い core もあるので optional にする
+  memory: z.object({
+    memory: seriesSchema,
+    swap: seriesSchema,
+    used: seriesSchema.optional(),
+    shared: seriesSchema.optional(),
+    cache: seriesSchema.optional(),
+    free: seriesSchema.optional(),
+  }),
   // PSI。止まっていた時間の割合
   pressure: z.object({
     cpuSome: seriesSchema,
