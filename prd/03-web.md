@@ -37,8 +37,11 @@ Chart.js で描画する。
 - 取得関数は `next/src/lib/fetchers.ts` の `fetchUsages(kind)` の 1 つである。
   `kind` は `cpu` / `memory` / `io` / `net` / `memory-pressure`。
 - **swap と PSI を返さない古い core でも、ほかのチャートは今までどおり表示する。**
-  - `/usages/memory` の `withSwap` は省略を許して検証する。どのコンテナにも無ければ、
-    Memory チャートの切り替え（§チャート）を出さず、swap を含まない値だけを描く。
+  - `/usages/memory` の `withSwap` は省略を許して検証する。**どのコンテナの `withSwap` にも
+    `null` でない値が 1 つも無ければ**、Memory チャートの切り替え（§チャート）を出さず、
+    swap を含まない値だけを描く。`withSwap` を返さない古い core と、cgroup を読めない新しい core
+    （`withSwap` が全点 `null`）の両方が該当する。選んでも線が描かれない切り替えを出さないためである。
+    ⚠ 代償として、マウントを足した直後など、値が入り始めるまでは切り替えが出ない。
   - `/usages/memory-pressure` が無い（404）場合は、そのチャートの代わりに
     「取得できませんでした」という文言を出す。ほかのチャートには影響しない。
 - API の URL は環境変数 `API_URL` から読む。未設定なら `http://localhost:7878` を使う
@@ -132,7 +135,7 @@ Chart.js のデータセットに変換する。
 - 両方の系列は 1 回の取得で受け取っている（§データ取得）。**切り替えで core に取り直さない。**
 - 既定は RAM である。**選んだ表示は保存しない**（リロードで RAM に戻る。フィルタと同じ扱い）。
 - タイトルは、RAM では `Memory usage (%)`、RAM+swap では `Memory usage incl. swap (%)` である。
-- core が swap 込みの値を返さない場合は、切り替えを出さない（§データ取得）。
+- swap 込みの値が 1 つも無い場合は、切り替えを出さない（§データ取得）。
 
 ⚠ データセットが変わるたびに Chart.js のインスタンスを作り直している。
 フィルタの切り替えと色の変更（§色）は作り直さず、`update('none')` で反映する。

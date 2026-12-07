@@ -116,7 +116,8 @@ dev だけに要る設定は `compose.dev.yml` に置く。本番は `compose.de
     付け直すには `CAP_SYS_ADMIN` が要り、core のコンテナには与えていない（`privileged` も付けない）。
   - **マウントは cgroup 全体ではなく、コンテナの cgroup が並ぶディレクトリに絞る。**
   - 増える権限は小さい。core は Docker ソケット（ホストの root と同等）をすでに持っている。
-  - マウントが無くても core は動き、swap と PSI が `null` になるだけである（web は切り替えを出さない）。
+  - マウントが無くても core は動き、swap と PSI が `null` になるだけである。web は、swap 込みの値が
+    1 つも無ければ Memory チャートの切り替えを出さない（[03](./03-web.md) §データ取得）。
 
 ### ベースイメージ
 
