@@ -5,8 +5,8 @@ Docker container のリソース使用率を記録・可視化する Web アプ�
 このファイルは**開発ガイド**（使用する各コーディングエージェント共通）である。
 **仕様の正典は [`prd/`](./prd/README.md)**。構成・API・UI の仕様はそちらに書き、ここには重複させない。
 
-- **core/** — Rust 製ロガー兼 API サーバ。Docker ソケットから統計を 10 秒ごとに取得し、
-  ファイルログとメモリキャッシュへ記録する。`:7878` で REST を返す。→ [prd/02-core.md](./prd/02-core.md)
+- **core/** — Rust 製ロガー兼 API サーバ。Docker ソケット（コンテナごと）と `/proc`（ホスト全体）から
+  統計を 10 秒ごとに取得し、ファイルログとメモリキャッシュへ記録する。`:7878` で REST を返す。→ [prd/02-core.md](./prd/02-core.md)
 - **next/** — Next.js 16 / React 19 のフロント。Server Component から core の API を叩いて
   Chart.js で描画する。pnpm workspace の唯一の TS package（package name は `web`）。→ [prd/03-web.md](./prd/03-web.md)
 - **nginx.conf** — 本番 VPS で `<api-domain>/cephylas/*` を core に中継する。dev では使わない。
@@ -28,7 +28,8 @@ Docker container のリソース使用率を記録・可視化する Web アプ�
 
 1. **ブラウザから core を直接叩かない。** core の API を叩くのは Server Component だけ。
    `API_URL` に `NEXT_PUBLIC_` を付けない。
-2. **API に載せてよいのはコンテナ名と使用率だけ。** Docker のレスポンスをそのまま外へ流さない。
+2. **API に載せてよいのはコンテナ名と使用率（ホスト全体の使用率を含む）だけ。** Docker のレスポンスをそのまま外へ流さない。
+   ホストのスペック（メモリの総量・CPU 数など）も出さない。
 3. **使用率の算出とダウンサンプリングは core で行う。** web に計算を戻さない。
    ダウンサンプリングを等間隔の間引きに置き換えない。
 4. **core は軽量・依存最小を優先する**（方針であり禁止ではない。crate を足すなら理由を PR に書く）。

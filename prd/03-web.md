@@ -19,28 +19,44 @@ Chart.js で描画する。
 | `/` | `next/src/app/page.tsx` | Partial Prerender（外枠は静的、チャートはストリーミング） |
 | `/about` | `next/src/app/about/page.tsx` | 静的 |
 
-`/` は 5 つのチャートをそれぞれ `<Suspense>` で包む。フォールバックは `ChartSkeleton` である。
+`/` は 8 つのチャートを、**Host**（ホスト全体の 3 枚）と **Containers**（コンテナごとの 5 枚）の
+2 つの組に分けて、この順に並べる。組の見出しは `<h2>` である。先にホスト全体を見て、
+そのあとコンテナごとの内訳を見る順である（[00](./00-product.md) §画面と操作）。
+
+| 組 | チャート（上から） | 実装 |
+|---|---|---|
+| Host | CPU / メモリと swap / PSI | `HostCpuChart.tsx` / `HostMemoryChart.tsx` / `HostPressureChart.tsx` |
+| Containers | CPU / メモリ / メモリの PSI / IO / ネットワーク | `CpuChart.tsx` / `MemoryChart.tsx` / `MemoryPressureChart.tsx` / `IoChart.tsx` / `NetChart.tsx` |
+
+各チャートをそれぞれ `<Suspense>` で包む。フォールバックは `ChartSkeleton` である。
 1 枚の取得が遅くても、他のチャートと外枠の表示を止めない。
 
-全体を `FilterProvider` と `ContainerColorProvider` で包み、5 枚のチャートが
-フィルタの状態と色の割り当て（§色）を共有する。
+全体を `FilterProvider` と `ContainerColorProvider` で包み、Containers の 5 枚のチャートが
+フィルタの状態と色の割り当て（§色）を共有する。Host の 3 枚はどちらにも関わらない
+（§ホスト全体のチャート）。
 
 ## データ取得
 
 🔒 **core の API を叩くのは Server Component だけである**（[01](./01-architecture.md) §通信の向き）。
 
-**チャート 1 枚につき 1 リクエスト**である。core の `/usages/{kind}` が全コンテナ分の系列を
-まとめて返す（[02](./02-core.md) §REST API（現行））。1 回の表示で core に送るのは 5 本である。
+**チャート 1 枚につき 1 リクエスト**である。core の `/usages/{kind}` が全コンテナ分の系列を、
+`/host/usages/{kind}` がホスト全体の系列をまとめて返す（[02](./02-core.md) §REST API（現行））。
+1 回の表示で core に送るのは 8 本である。
 **`/usages` を持たない古い core では表示できない**（以前あった、コンテナ別の API から
 組み立てる互換の経路は、本番の core の更新後に削除した）。
 
-- 取得関数は `next/src/lib/fetchers.ts` の `fetchUsages(kind)` の 1 つである。
-  `kind` は `cpu` / `memory` / `io` / `net` / `memory-pressure`。
+- 取得関数は `next/src/lib/fetchers.ts` の `fetchUsages(kind)` と `fetchHostUsages(kind)` の 2 つである。
+  `fetchUsages` の `kind` は `cpu` / `memory` / `io` / `net` / `memory-pressure`、
+  `fetchHostUsages` の `kind` は `cpu` / `memory` / `pressure`。
+  どちらも同じ内部の関数（`fetchCore`）で、取得・ステータスの確認・検証を行う。
 - **swap と PSI を返さない古い core でも、ほかのチャートは今までどおり表示する。**
   - `/usages/memory` の `withSwap` は省略を許して検証する。どのコンテナにも無ければ、
     Memory チャートの切り替え（§チャート）を出さず、swap を含まない値だけを描く。
   - `/usages/memory-pressure` が無い（404）場合は、そのチャートの代わりに
     「取得できませんでした」という文言を出す。ほかのチャートには影響しない。
+- **ホスト全体の API を返さない古い core でも、ほかのチャートは今までどおり表示する。**
+  `/host/usages/{kind}` が無い（404）場合は、Host の各チャートの代わりに
+  「取得できませんでした」という文言を出す。Containers のチャートには影響しない。
 - API の URL は環境変数 `API_URL` から読む。未設定なら `http://localhost:7878` を使う
   （dev で core を手元に立てたときの既定）。
 - **core へのすべての fetch に、Cloudflare Access のサービストークンのヘッダを付けられる。**
@@ -48,7 +64,7 @@ Chart.js で描画する。
   設定されているときだけ**、`CF-Access-Client-Id` と `CF-Access-Client-Secret` を付ける。
   どちらも未設定なら何も付けない（現状の本番と dev の動作）。片方だけの設定や、
   ヘッダとして送れない値のときは、ヘッダを付けず、サーバ側のログに警告を出す。
-  組み立ては `next/src/lib/core-fetch.ts` の 1 か所で行い、`fetchUsages` がそれを使う。**ヘッダを付けるリクエストでは、リダイレクトを追わない。** 独自のヘッダは
+  組み立ては `next/src/lib/core-fetch.ts` の 1 か所で行い、`fetchUsages` と `fetchHostUsages` がそれを使う。**ヘッダを付けるリクエストでは、リダイレクトを追わない。** 独自のヘッダは
   別オリジンへのリダイレクトにも転送されるためである。3xx は「2xx 以外のステータス」として
   失敗になる。ヘッダを付けないときは、これまでどおり追う。
   🔒 値はサーバ側でだけ読み、ログにも戻り値にも含めない
@@ -81,6 +97,9 @@ Chart.js のデータセットに変換する。
 - メモリは、swap を含まない値（`percentage`）と swap 込みの値（`withSwap`）の 2 組の
   データセットを作り、クライアントで切り替える（§チャート）。
 
+Host のチャートの Server Component（`HostCpuChart.tsx` など）は、系列ごとに 1 本のデータセットを作る。
+データセットは `containerName` を持たず、色を Server Component で付ける（§ホスト全体のチャート）。
+
 取得に失敗したときは、チャートの代わりに「取得中...」という文言を出す。
 ⚠ 失敗と取得中を区別しておらず、失敗の理由も画面には出ない。
 
@@ -92,9 +111,10 @@ Chart.js のデータセットに変換する。
   取得・整形・JSX の構築までをまとめて cache する。
 - 寿命は `cacheLife({ revalidate: 10, expire: 60, stale: 10 })` である。core の収集間隔
   （10 秒）に合わせている。
-- タグは `chart:cpu` / `chart:memory` / `chart:io` / `chart:net` / `chart:memory-pressure`。
-- 取得関数（`fetchUsages`）は cache を宣言しない（チャート側の cache に含まれる）。
-  5 枚のチャートが共有する取得は無く、`containers` というタグも無い。
+- タグは `chart:cpu` / `chart:memory` / `chart:io` / `chart:net` / `chart:memory-pressure` /
+  `chart:host-cpu` / `chart:host-memory` / `chart:host-pressure`。
+- 取得関数（`fetchUsages` / `fetchHostUsages`）は cache を宣言しない（チャート側の cache に含まれる）。
+  チャートが共有する取得は無く、`containers` というタグも無い。
 
 🔒 **不変条件**: cache される関数の中で、リクエストごとに変わる API（`cookies()`、`headers()`、
 `searchParams` の await など）を呼ばない。
@@ -134,6 +154,26 @@ Chart.js のデータセットに変換する。
 - タイトルは、RAM では `Memory usage (%)`、RAM+swap では `Memory usage incl. swap (%)` である。
 - core が swap 込みの値を返さない場合は、切り替えを出さない（§データ取得）。
 
+### ホスト全体のチャート
+
+**Host の 3 枚は、コンテナに分けないホスト全体の値を描く**（[02](./02-core.md) §ホスト全体の値）。
+
+| チャート | タイトル | データセット |
+|---|---|---|
+| CPU | `Host CPU usage (%)` | `cpu` の 1 本 |
+| メモリ | `Host memory usage (%) — solid: memory, dashed: swap` | `memory`（実線）と `swap`（破線） |
+| PSI | `Host pressure (%) — solid: some, dashed: full` | cpu / memory / io のそれぞれに some（実線）と full（破線）。計 6 本 |
+
+- **データセットは `containerName` を持たない。** そのため、フィルタ（§凡例兼フィルタ）の対象にならず、
+  色の割り当て（§色）にも名前を登録しない。
+- **色は資源ごとに固定する**（`next/src/lib/colors.ts` の `hostColor`）。cpu は青、memory は緑、
+  io はオレンジ、swap は紫である。同じ資源は 3 枚で同じ色になる。色は Server Component が
+  データセットに付け、`Chart.tsx` は `containerName` の無いデータセットの色を変えない。
+  コンテナの色と同じ配色（Tableau 10）から選んでいるので、Containers のチャートに同じ色の線があっても、
+  そのコンテナとは関係が無い。
+- 上端の凡例は、データセットごとに線の色と線種（実線 / 破線）を示す、押せない項目である（§凡例兼フィルタ）。
+- swap が無いホストでは、`swap` の系列は全点が `null` で、線は描かれない。
+
 ⚠ データセットが変わるたびに Chart.js のインスタンスを作り直している。
 フィルタの切り替えと色の変更（§色）は作り直さず、`update('none')` で反映する。
 
@@ -161,6 +201,9 @@ Chart.js のデータセットに変換する。
 - 判定は、時刻を引数に取る純粋な関数（`next/src/lib/legend-click.ts`）にある。
   タイマーの予約と取り消しは `MiniLegend.tsx` が行う。
 - IO やネットワークのように 1 コンテナに 2 系列あるチャートでも、チップは 1 コンテナにつき 1 つである。
+- **`containerName` を持たないデータセット（ホスト全体の系列）は、押せない項目として並べる。**
+  データセットごとに 1 つで、線の色の短い線分（破線のデータセットは破線）とラベルを出す。
+  ボタンではなく、フィルタの状態に関わらない。
 - チップは `<button aria-pressed>` で、非表示のものは薄く、打ち消し線を付ける。
 - iOS のダブルタップズームを抑えるため `touch-manipulation` を付ける。
 
@@ -181,7 +224,7 @@ clear();                  // 全表示に戻す
 
 ## 色
 
-**色は、画面全体で 1 つのコンテナ名の一覧から決める。** 一覧は 5 枚のチャートが持つ名前の
+**色は、画面全体で 1 つのコンテナ名の一覧から決める。** 一覧は Containers の 5 枚のチャートが持つ名前の
 **和集合**で、これを**アルファベット順**（コードポイント順。§データ取得と同じ比較）に並べ、
 その位置に Tableau 10 の配色を順に割り当てる（`next/src/lib/colors.ts`）。
 core が返す順序には依存しない。

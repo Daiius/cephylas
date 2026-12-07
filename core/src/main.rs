@@ -5,6 +5,8 @@ mod server;
 mod log_cache;
 mod time;
 mod cgroup;
+mod host;
+mod pressure;
 
 use log_cache::create_shared_cache;
 

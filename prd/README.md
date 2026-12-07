@@ -18,7 +18,7 @@
 
 **Docker コンテナのリソース使用率を記録し、グラフで見る**ための小さな Web アプリである。
 作者の本番 VPS で動くコンテナ群について、CPU・メモリ・ディスク IO・ネットワークの
-直近 24 時間の推移を 1 画面で確認できる。
+直近 24 時間の推移を 1 画面で確認できる。同じ画面の先頭で、ホスト全体の CPU・メモリ・swap・PSI も見られる。
 
 同時に、**少ない依存で低レベルから作ること**自体が題材である。Rust 製の core は
 Docker Engine API を Unix ソケット越しに自前の HTTP で叩き、REST API も自前で返す。
@@ -35,7 +35,9 @@ Docker Engine API を Unix ソケット越しに自前の HTTP で叩き、REST 
 
 - **実装済み**: 10 秒間隔の収集 / JSONL ログ / メモリ上の 24 時間キャッシュ / ダウンサンプリング /
   全コンテナ分を 1 回で返す **bulk endpoint** とコンテナ別の REST API（[02](./02-core.md)） /
-  swap 込みのメモリ使用率とメモリの PSI（cgroup から読む） / 5 枚のチャート / 凡例兼フィルタ / Access のサービストークンのヘッダを付ける web 側の準備。
+  swap 込みのメモリ使用率とメモリの PSI（cgroup から読む） /
+  ホスト全体の CPU・メモリ・swap・PSI（`/proc` から読む。`/host/usages/{kind}`） /
+  8 枚のチャート（Host 3 枚・Containers 5 枚） / 凡例兼フィルタ / Access のサービストークンのヘッダを付ける web 側の準備。
 - **計画中**: **Cloudflare Access の導入による閲覧と API の制限**（[04](./04-access-and-privacy.md)）。
 - **検討中**: 週・月単位へのログ要約。約束はしない。
 

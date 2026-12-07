@@ -117,6 +117,9 @@ dev だけに要る設定は `compose.dev.yml` に置く。本番は `compose.de
   - **マウントは cgroup 全体ではなく、コンテナの cgroup が並ぶディレクトリに絞る。**
   - 増える権限は小さい。core は Docker ソケット（ホストの root と同等）をすでに持っている。
   - マウントが無くても core は動き、swap と PSI が `null` になるだけである（web は切り替えを出さない）。
+- **ホスト全体の値のためのマウントは要らない。** core はコンテナの中の `/proc/stat` /
+  `/proc/meminfo` / `/proc/pressure/*` を読み、これらはホストの値を返す（[02](./02-core.md) §ホスト全体の値）。
+  compose の設定は変えていない。PSI が無効なカーネルでは、ホストの PSI が `null` になるだけである。
 
 ### ベースイメージ
 

@@ -392,6 +392,85 @@ fn write_json_string<W: std::fmt::Write>(
     out.write_char('"')
 }
 
+/// まとめて返すAPIの本文の種類
+/// 本文の長さの上限（枠）の仕組みは、どちらも同じものを使います
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum BulkKind {
+    /// /usages/{kind}（全コンテナ分）
+    Usages(log_cache::UsageKind),
+    /// /host/usages/{kind}（ホスト全体）
+    Host(log_cache::HostKind),
+}
+
+impl From<log_cache::UsageKind> for BulkKind {
+    fn from(kind: log_cache::UsageKind) -> Self { BulkKind::Usages(kind) }
+}
+impl From<log_cache::HostKind> for BulkKind {
+    fn from(kind: log_cache::HostKind) -> Self { BulkKind::Host(kind) }
+}
+
+/// 1系列を `"key":{"t":[...],"v":[...]}` の形で書き出します
+/// 値は value で点から取り出します。途切れの目印は値の無い点（null）として出します
+fn write_series_json<W: std::fmt::Write, P: log_cache::Timed>(
+    out: &mut W,
+    key: &str,
+    samples: &[log_cache::Sample<'_, P>],
+    value: impl Fn(&P) -> Option<f32>,
+) -> std::fmt::Result {
+    write!(out, "\"{}\":{{\"t\":[", key)?;
+    for (k, sample) in samples.iter().enumerate() {
+        if k > 0 { out.write_char(',')?; }
+        write!(out, "{}", sample.time_ms())?;
+    }
+    out.write_str("],\"v\":[")?;
+    for (k, sample) in samples.iter().enumerate() {
+        if k > 0 { out.write_char(',')?; }
+        match sample {
+            log_cache::Sample::Point(point) => match value(point) {
+                // NaN や無限大はjsonに書けない。1つで本文全体が壊れるので欠損にする
+                Some(v) if v.is_finite() => write!(out, "{:.2}", v)?,
+                _ => out.write_str("null")?,
+            },
+            // 途切れの目印。値の無い点として出し、線をここで切る
+            log_cache::Sample::Gap(_) => out.write_str("null")?,
+        }
+    }
+    out.write_str("]}")
+}
+
+/// ホスト全体の系列を、種別ごとに1つのjsonオブジェクトとして書き出します
+///
+/// 形は 系列名 → { "t": [ミリ秒, ...], "v": [値, ...] } です
+/// 間引きと途切れの目印の規則は、全コンテナ分（write_usages_json）と同じです
+/// 点が1つも無ければ、系列名ごとに空の配列を出します
+fn write_host_json<W: std::fmt::Write>(
+    out: &mut W,
+    cache: &log_cache::UsageCache,
+    kind: log_cache::HostKind,
+) -> std::fmt::Result {
+    let option = log_cache::DownsampleOption::default();
+
+    out.write_char('{')?;
+    for (j, (key, series)) in kind.series().iter().enumerate() {
+        let samples = cache.host_downsample_with_gaps(&option, *series);
+        if j > 0 { out.write_char(',')?; }
+        write_series_json(out, key, &samples, |point| series.raw_value(point))?;
+    }
+    out.write_char('}')
+}
+
+/// まとめて返すAPIの本文を書き出します
+fn write_bulk_json<W: std::fmt::Write>(
+    out: &mut W,
+    cache: &log_cache::UsageCache,
+    kind: BulkKind,
+) -> std::fmt::Result {
+    match kind {
+        BulkKind::Usages(kind) => write_usages_json(out, cache, kind),
+        BulkKind::Host(kind) => write_host_json(out, cache, kind),
+    }
+}
+
 /// 全コンテナ分の系列を、種別ごとに1つのjsonオブジェクトとして書き出します
 ///
 /// 形は コンテナ名 → 系列名 → { "t": [ミリ秒, ...], "v": [値, ...] } です
@@ -419,57 +498,39 @@ fn write_usages_json<W: std::fmt::Write>(
             let samples = cache.downsample_with_gaps(name, &option, *series)
                 .unwrap_or_default();
             if j > 0 { out.write_char(',')?; }
-            write!(out, "\"{}\":{{\"t\":[", key)?;
-            for (k, sample) in samples.iter().enumerate() {
-                if k > 0 { out.write_char(',')?; }
-                write!(out, "{}", sample.time_ms())?;
-            }
-            out.write_str("],\"v\":[")?;
-            for (k, sample) in samples.iter().enumerate() {
-                if k > 0 { out.write_char(',')?; }
-                match sample {
-                    log_cache::Sample::Point(point) => match series.raw_value(point) {
-                        // NaN や無限大はjsonに書けない。1つで本文全体が壊れるので欠損にする
-                        Some(v) if v.is_finite() => write!(out, "{:.2}", v)?,
-                        _ => out.write_str("null")?,
-                    },
-                    // 途切れの目印。値の無い点として出し、線をここで切る
-                    log_cache::Sample::Gap(_) => out.write_str("null")?,
-                }
-            }
-            out.write_str("]}")?;
+            write_series_json(out, key, &samples, |point| series.raw_value(point))?;
         }
         out.write_char('}')?;
     }
     out.write_char('}')
 }
 
-/// /usages/{kind} の本文の正確な長さ（バイト数）。本文は作りません
+/// /usages/{kind}・/host/usages/{kind} の本文の正確な長さ（バイト数）。本文は作りません
 fn usages_json_len(
     cache: &log_cache::UsageCache,
-    kind: log_cache::UsageKind,
+    kind: impl Into<BulkKind>,
 ) -> usize {
     let mut counter = ByteCounter(0);
     // ByteCounter への書き込みは失敗しない
-    let _ = write_usages_json(&mut counter, cache, kind);
+    let _ = write_bulk_json(&mut counter, cache, kind.into());
 
     counter.0
 }
 
-/// /usages/{kind} の本文を、limit バイトちょうどの領域に組み立てます
+/// /usages/{kind}・/host/usages/{kind} の本文を、limit バイトちょうどの領域に組み立てます
 /// limit に収まらなければ None を返します（領域は伸ばさずに破棄する）
 fn usages_json_within(
     cache: &log_cache::UsageCache,
-    kind: log_cache::UsageKind,
+    kind: impl Into<BulkKind>,
     limit: usize,
 ) -> Option<String> {
     let mut capped = CappedString::new(limit);
-    write_usages_json(&mut capped, cache, kind).ok()?;
+    write_bulk_json(&mut capped, cache, kind.into()).ok()?;
 
     Some(capped.out)
 }
 
-/// /usages/{kind} の応答を、本文の枠を取ってから組み立てます
+/// /usages/{kind}・/host/usages/{kind} の応答を、本文の枠を取ってから組み立てます
 ///
 /// needed は呼び出し側がlockを持っている間に数えた、本文の正確な長さです
 /// その長さの枠を取り、その長さを超えない領域にだけ本文を書きます
@@ -482,11 +543,12 @@ fn usages_json_within(
 /// 過ぎても空かなければ、枠を取らずに RouteError::BodyBudgetTimedOut を返します
 fn usages_response(
     log_cache: &log_cache::SharedUsageCache,
-    kind: log_cache::UsageKind,
+    kind: impl Into<BulkKind>,
     mut needed: usize,
     budget: &'static BodyBudget,
     wait_timeout: Duration,
 ) -> Result<Response, RouteError> {
+    let kind = kind.into();
     let deadline = Instant::now() + wait_timeout;
     for _ in 0..MAX_BULK_BUILD_ATTEMPTS {
         let reservation = budget.reserve_until(needed, deadline)
@@ -581,6 +643,17 @@ fn route(
             Some(kind) => {
                 let needed = usages_json_len(&cache, kind);
                 // 本文の枠を待つことがあるので、lockを手放してから取りにいく
+                drop(cache);
+                return usages_response(
+                    log_cache, kind, needed,
+                    limits.body_budget, limits.body_wait_timeout,
+                );
+            }
+            None => None,
+        },
+        ["host", "usages", kind] => match log_cache::HostKind::from_path(kind) {
+            Some(kind) => {
+                let needed = usages_json_len(&cache, kind);
                 drop(cache);
                 return usages_response(
                     log_cache, kind, needed,
@@ -2147,6 +2220,14 @@ mod tests {
             "/usages/cpu/extra",
             "/usages/cpu?nsample=10",
             "/usages/web/cpu",
+            "/host",
+            "/host/usages",
+            "/host/usages/io",
+            "/host/usages/net",
+            "/host/usages/memory-pressure",
+            "/host/usages/cpu/extra",
+            "/host/usages/cpu?nsample=10",
+            "/host/cpu",
         ] {
             assert_status(&get(&cache, path), "HTTP/1.1 404 Not Found");
         }
@@ -3673,5 +3754,85 @@ mod tests {
             || active_count(&limiter) == IDLE && used_bytes(budget) == 0,
             Duration::from_secs(10),
         ).expect("every slot and the whole budget should be returned");
+    }
+
+    // ---- /host/usages/{kind}（ホスト全体） ----
+
+    fn host_point(time_ms: i64, v: Option<f32>) -> crate::log_cache::HostPoint {
+        crate::log_cache::HostPoint {
+            time_ms,
+            cpu: v, memory: v, swap: None,
+            cpu_some: v, cpu_full: Some(0.0),
+            memory_some: v, memory_full: Some(0.0),
+            io_some: v, io_full: Some(0.0),
+        }
+    }
+
+    #[test]
+    fn host_usages_bodies_keep_their_exact_shape() {
+        let cache = create_shared_cache();
+        {
+            let mut lock = cache.write().unwrap();
+            lock.insert_host(host_point(BASE_MS + 10_023, Some(3.14159)));
+            lock.insert_host(host_point(BASE_MS + 20_000, None));
+            // 2 分空いてから 1 点（途切れの目印が入る）
+            lock.insert_host(host_point(BASE_MS + 140_000, Some(f32::NAN)));
+            // コンテナの点はホストの本文に出ない
+            lock.insert("web", point_at(BASE_MS + 10_000));
+        }
+        let t = r#""t":[1767225610023,1767225620000,1767225620001,1767225740000]"#;
+        assert_eq!(
+            body_of(&cache, "/host/usages/cpu"),
+            format!(r#"{{"percentage":{{{},"v":[3.14,null,null,null]}}}}"#, t),
+        );
+        assert_eq!(
+            body_of(&cache, "/host/usages/memory"),
+            format!(
+                r#"{{"memory":{{{t},"v":[3.14,null,null,null]}},"swap":{{{t},"v":[null,null,null,null]}}}}"#,
+                t = t,
+            ),
+        );
+        let pressure = json::parse(&body_of(&cache, "/host/usages/pressure")).unwrap();
+        let keys: Vec<&str> = pressure.entries().map(|(k, _)| k).collect();
+        assert_eq!(keys, vec!["cpuSome", "cpuFull", "memorySome", "memoryFull", "ioSome", "ioFull"]);
+        assert_eq!(pressure["ioFull"]["v"].dump(), "[0,0,null,0]");
+        assert_eq!(pressure["cpuSome"]["v"].dump(), "[3.14,null,null,null]");
+    }
+
+    #[test]
+    fn host_usages_of_empty_cache_have_empty_series() {
+        // コンテナの点しか無い（ホストの点がまだ無い）場合も同じ
+        let cache = small_cache();
+        assert_eq!(body_of(&cache, "/host/usages/cpu"), r#"{"percentage":{"t":[],"v":[]}}"#);
+        assert_eq!(
+            body_of(&cache, "/host/usages/memory"),
+            r#"{"memory":{"t":[],"v":[]},"swap":{"t":[],"v":[]}}"#,
+        );
+        let pressure = json::parse(&body_of(&cache, "/host/usages/pressure")).unwrap();
+        assert_eq!(pressure.len(), 6);
+    }
+
+    #[test]
+    fn host_usages_are_downsampled_and_built_in_their_counted_length() {
+        let cache = create_shared_cache();
+        {
+            let mut lock = cache.write().unwrap();
+            for i in 0..3000 {
+                lock.insert_host(host_point(BASE_MS + i * 10_000, Some((i % 13) as f32)));
+            }
+        }
+        let lock = cache.read().unwrap();
+        for kind in ["cpu", "memory", "pressure"] {
+            let kind = crate::log_cache::HostKind::from_path(kind).unwrap();
+            let len = usages_json_len(&lock, kind);
+            let body = usages_json_within(&lock, kind, len).unwrap();
+            assert_eq!(body.len(), len);
+            assert!(usages_json_within(&lock, kind, len - 1).is_none());
+            let parsed = json::parse(&body).unwrap();
+            for (_, series) in parsed.entries() {
+                assert_eq!(series["t"].len(), 512);
+                assert_eq!(series["v"].len(), 512);
+            }
+        }
     }
 }

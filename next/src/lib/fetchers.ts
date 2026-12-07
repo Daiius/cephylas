@@ -46,33 +46,50 @@ const usagesSchemas = {
 export type UsageKind = keyof typeof usagesSchemas;
 export type Usages<K extends UsageKind> = z.infer<(typeof usagesSchemas)[K]>;
 
+// GET /host/usages/{kind} のレスポンス: 系列名 → 系列 (ホスト全体。コンテナ名は無い)
+// 値はすべて % である。
+const hostUsagesSchemas = {
+  cpu: z.object({ percentage: seriesSchema }),
+  // memory はメモリの使用率、swap は swap の使用率 (swap が無いホストでは全点 null)
+  memory: z.object({ memory: seriesSchema, swap: seriesSchema }),
+  // PSI。止まっていた時間の割合
+  pressure: z.object({
+    cpuSome: seriesSchema,
+    cpuFull: seriesSchema,
+    memorySome: seriesSchema,
+    memoryFull: seriesSchema,
+    ioSome: seriesSchema,
+    ioFull: seriesSchema,
+  }),
+} as const;
+
+export type HostUsageKind = keyof typeof hostUsagesSchemas;
+export type HostUsages<K extends HostUsageKind> = z.infer<(typeof hostUsagesSchemas)[K]>;
+
 /**
- * 全コンテナ分の系列を 1 リクエストで取得する。例外は投げない。
- * cache は宣言しない (呼び出す chart 側の 'use cache' に含まれる)。
+ * core の path を GET し、parse (zod の schema による検証) を通して返す。例外は投げない。
  *
  * 次の場合は失敗を返す。
  * - 接続そのものの失敗 (fetch が例外を投げる)
  * - 期限切れ (core-fetch.ts)。応答のヘッダを待つ間でも、本文を読む間でも同じ
- * - 2xx 以外のステータス
+ * - 2xx 以外のステータス (古い core が持たない path の 404 を含む)
  * - 本文が不正 (JSON として読めない、検証の失敗)
  */
-export const fetchUsages = async <K extends UsageKind>(
-  kind: K,
-): Promise<FetchResult<Usages<K>>> => {
+const fetchCore = async <T>(
+  path: string,
+  parse: (json: unknown) => T,
+): Promise<FetchResult<T>> => {
   try {
     // coreFetch が、期限と Cloudflare Access のサービストークン (設定されているとき
     // だけ) を付ける。トークンを付けるときはリダイレクトを追わないので、3xx は
     // 「2xx 以外」として失敗になる。期限切れは例外になり (本文の読み取り中でも同じ)、
     // 下の catch で失敗として返る。
-    const response = await coreFetch(`${API_URL}/usages/${kind}`);
+    const response = await coreFetch(`${API_URL}${path}`);
     if (!response.ok) {
-      throw new Error(`/usages/${kind} responded with ${response.status}`);
+      throw new Error(`${path} responded with ${response.status}`);
     }
     const json: unknown = await response.json();
-    // kind から schema を引いているので、検証を通った値は Usages<K> である
-    // (generic な添字アクセスでは TypeScript がこの対応を追えない)。
-    const data = usagesSchemas[kind].parse(json) as Usages<K>;
-    return { ok: true, data };
+    return { ok: true, data: parse(json) };
   } catch (err) {
     console.error(err);
     return {
@@ -81,6 +98,30 @@ export const fetchUsages = async <K extends UsageKind>(
     };
   }
 };
+
+/**
+ * 全コンテナ分の系列を 1 リクエストで取得する。例外は投げない (失敗の条件は fetchCore)。
+ * cache は宣言しない (呼び出す chart 側の 'use cache' に含まれる)。
+ */
+export const fetchUsages = <K extends UsageKind>(
+  kind: K,
+): Promise<FetchResult<Usages<K>>> =>
+  // kind から schema を引いているので、検証を通った値は Usages<K> である
+  // (generic な添字アクセスでは TypeScript がこの対応を追えない)。
+  fetchCore(`/usages/${kind}`, (json) => usagesSchemas[kind].parse(json) as Usages<K>);
+
+/**
+ * ホスト全体の系列を 1 リクエストで取得する。例外は投げない (失敗の条件は fetchCore)。
+ * cache は宣言しない (呼び出す chart 側の 'use cache' に含まれる)。
+ * この API を持たない古い core では 404 になり、失敗を返す。
+ */
+export const fetchHostUsages = <K extends HostUsageKind>(
+  kind: K,
+): Promise<FetchResult<HostUsages<K>>> =>
+  fetchCore(
+    `/host/usages/${kind}`,
+    (json) => hostUsagesSchemas[kind].parse(json) as HostUsages<K>,
+  );
 
 /**
  * 応答に含まれるコンテナ名を表示順に並べる (データセットと凡例の並び)。
