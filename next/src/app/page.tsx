@@ -2,6 +2,7 @@ import { Suspense } from 'react';
 
 import { CpuChart } from '@/components/CpuChart';
 import { MemoryChart } from '@/components/MemoryChart';
+import { MemoryPressureChart } from '@/components/MemoryPressureChart';
 import { IoChart } from '@/components/IoChart';
 import { NetChart } from '@/components/NetChart';
 import { ChartSkeleton } from '@/components/ChartSkeleton';
@@ -20,6 +21,9 @@ export default function Home() {
           </Suspense>
           <Suspense fallback={<ChartSkeleton />}>
             <MemoryChart />
+          </Suspense>
+          <Suspense fallback={<ChartSkeleton />}>
+            <MemoryPressureChart />
           </Suspense>
           <Suspense fallback={<ChartSkeleton />}>
             <IoChart />

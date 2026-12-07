@@ -81,12 +81,20 @@ libc の `signal` を `core/src/shutdown.rs` で直接呼ぶ。止める処理�
 ### dev 用の compose
 
 `pnpm dev` / `pnpm dev:core` / `pnpm down` は、`compose.yml` に `compose.dev.yml` を重ねて読む。
-`compose.dev.yml` が、メモリ制限の緩和（2GB）と Docker ソケットのマウントを持つ。
+`compose.dev.yml` が、メモリ制限の緩和（2GB）と、Docker ソケット・cgroup（swap と PSI 用）の
+読み取り専用のマウントを持つ。
 
 - rootless Docker など、ソケットの場所が違う環境では `DOCKER_SOCK` を指定する。
 
   ```bash
   DOCKER_SOCK=/run/user/$(id -u)/docker.sock pnpm dev
+  ```
+
+- cgroup の場所が `/sys/fs/cgroup/system.slice` でない環境（rootless Docker など）では `CGROUP_DIR` を
+  指定する。違っていても起動はでき、swap と PSI が `null` になるだけである。
+
+  ```bash
+  CGROUP_DIR=/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/user.slice pnpm dev
   ```
 
 - 🔒 **dev の都合を `compose.yml` に入れない**（本番も読む）。dev だけに要る設定は `compose.dev.yml` に置く。

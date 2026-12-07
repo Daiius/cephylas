@@ -2,6 +2,10 @@ services:
   cephylas:
     env_file:
       - .env.production
+    volumes:
+      # swap と memory pressure を、コンテナの cgroup から読む（読み取り専用）。
+      # cgroup v2・systemd の cgroup driver では、コンテナの cgroup は system.slice に並ぶ。
+      - /sys/fs/cgroup/system.slice:/host/cgroup:ro
 
   webserver:
     image: nginx:latest

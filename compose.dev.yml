@@ -12,3 +12,8 @@ services:
       # rootless Docker などソケットの場所が違う環境では DOCKER_SOCK で指定する
       # （例: DOCKER_SOCK=/run/user/1000/docker.sock）。
       - ${DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock:ro
+      # swap と memory pressure は、コンテナの cgroup から読む（Docker の stats API が返さない）。
+      # コンテナの cgroup が並ぶディレクトリだけを、読み取り専用で渡す。
+      # rootless Docker などで場所が違う環境では CGROUP_DIR で指定する
+      # （例: CGROUP_DIR=/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/user.slice）。
+      - ${CGROUP_DIR:-/sys/fs/cgroup/system.slice}:/host/cgroup:ro

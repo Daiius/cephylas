@@ -1140,6 +1140,9 @@ mod tests {
                         write_kbps: None,
                         recv_kbps: None,
                         send_kbps: Some(v),
+                        memory_with_swap: None,
+                        memory_pressure_some: None,
+                        memory_pressure_full: None,
                     }));
                 }
             }
@@ -1232,6 +1235,9 @@ mod tests {
                 write_kbps: Some(1234.0),
                 recv_kbps: None,
                 send_kbps: Some(0.35),
+                memory_with_swap: None,
+                memory_pressure_some: None,
+                memory_pressure_full: None,
             });
             lock.insert("web", UsagePoint {
                 time_ms: BASE_MS + 20_000,
@@ -1241,6 +1247,9 @@ mod tests {
                 write_kbps: None,
                 recv_kbps: Some(12.345),
                 send_kbps: None,
+                memory_with_swap: None,
+                memory_pressure_some: None,
+                memory_pressure_full: None,
             });
         }
         let body_of = |path: &str| body_of(&cache, path);
@@ -1275,9 +1284,10 @@ mod tests {
 
     // ---- /usages/{kind}（全コンテナ分をまとめて返す） ----
 
-    const USAGE_KINDS: [(&str, &[&str]); 4] = [
+    const USAGE_KINDS: [(&str, &[&str]); 5] = [
         ("cpu", &["percentage"]),
-        ("memory", &["percentage"]),
+        ("memory", &["percentage", "withSwap"]),
+        ("memory-pressure", &["some", "full"]),
         ("io", &["read", "write"]),
         ("net", &["recv", "send"]),
     ];
@@ -1307,6 +1317,9 @@ mod tests {
                 write_kbps: Some(1234.0),
                 recv_kbps: None,
                 send_kbps: Some(0.35),
+                memory_with_swap: Some(5.125),
+                memory_pressure_some: Some(0.5),
+                memory_pressure_full: Some(0.0),
             });
             lock.insert("web", UsagePoint {
                 time_ms: BASE_MS + 20_000,
@@ -1316,6 +1329,9 @@ mod tests {
                 write_kbps: None,
                 recv_kbps: Some(12.345),
                 send_kbps: None,
+                memory_with_swap: None,
+                memory_pressure_some: None,
+                memory_pressure_full: None,
             });
             lock.insert("db", UsagePoint {
                 time_ms: BASE_MS + 10_031,
@@ -1325,6 +1341,9 @@ mod tests {
                 write_kbps: Some(0.004),
                 recv_kbps: Some(2.5),
                 send_kbps: None,
+                memory_with_swap: None,
+                memory_pressure_some: None,
+                memory_pressure_full: None,
             });
         }
         assert_eq!(
@@ -1337,8 +1356,19 @@ mod tests {
         assert_eq!(
             body_of(&cache, "/usages/memory"),
             concat!(
-                r#"{"db":{"percentage":{"t":[1767225610031],"v":[null]}},"#,
-                r#""web":{"percentage":{"t":[1767225610023,1767225620000],"v":[3.64,100.00]}}}"#,
+                r#"{"db":{"percentage":{"t":[1767225610031],"v":[null]},"#,
+                r#""withSwap":{"t":[1767225610031],"v":[null]}},"#,
+                r#""web":{"percentage":{"t":[1767225610023,1767225620000],"v":[3.64,100.00]},"#,
+                r#""withSwap":{"t":[1767225610023,1767225620000],"v":[5.12,null]}}}"#,
+            ),
+        );
+        assert_eq!(
+            body_of(&cache, "/usages/memory-pressure"),
+            concat!(
+                r#"{"db":{"some":{"t":[1767225610031],"v":[null]},"#,
+                r#""full":{"t":[1767225610031],"v":[null]}},"#,
+                r#""web":{"some":{"t":[1767225610023,1767225620000],"v":[0.50,null]},"#,
+                r#""full":{"t":[1767225610023,1767225620000],"v":[0.00,null]}}}"#,
             ),
         );
         assert_eq!(
@@ -1424,6 +1454,9 @@ mod tests {
                     write_kbps: spike(WRITE_SPIKE),
                     recv_kbps: spike(WRITE_SPIKE),
                     send_kbps: spike(READ_SPIKE),
+                    memory_with_swap: None,
+                    memory_pressure_some: None,
+                    memory_pressure_full: None,
                 }));
             }
         }
@@ -1458,6 +1491,9 @@ mod tests {
                     write_kbps: None,
                     recv_kbps: None,
                     send_kbps: None,
+                    memory_with_swap: None,
+                    memory_pressure_some: None,
+                    memory_pressure_full: None,
                 }));
             }
         }
@@ -1539,6 +1575,9 @@ mod tests {
                         write_kbps: Some(v),
                         recv_kbps: Some(v),
                         send_kbps: Some(v),
+                        memory_with_swap: None,
+                        memory_pressure_some: None,
+                        memory_pressure_full: None,
                     }));
                 }
             }
@@ -1597,6 +1636,9 @@ mod tests {
                         write_kbps: None,
                         recv_kbps: None,
                         send_kbps: None,
+                        memory_with_swap: None,
+                        memory_pressure_some: None,
+                        memory_pressure_full: None,
                     }));
                 }
             }
@@ -1701,6 +1743,9 @@ mod tests {
                     write_kbps: spike(WRITE_SPIKE),
                     recv_kbps: spike(WRITE_SPIKE),
                     send_kbps: spike(READ_SPIKE),
+                    memory_with_swap: None,
+                    memory_pressure_some: None,
+                    memory_pressure_full: None,
                 }));
             }
         }
@@ -1804,6 +1849,9 @@ mod tests {
                         write_kbps: Some(v),
                         recv_kbps: Some(v),
                         send_kbps: Some(v),
+                        memory_with_swap: None,
+                        memory_pressure_some: None,
+                        memory_pressure_full: None,
                     }));
                 }
             }
@@ -2045,6 +2093,9 @@ mod tests {
             write_kbps: None,
             recv_kbps: None,
             send_kbps: None,
+            memory_with_swap: None,
+            memory_pressure_some: None,
+            memory_pressure_full: None,
         }));
         drop(blocker);
         let body = waiter.join().unwrap();
@@ -2085,6 +2136,9 @@ mod tests {
                 write_kbps: None,
                 recv_kbps: None,
                 send_kbps: None,
+                memory_with_swap: None,
+                memory_pressure_some: None,
+                memory_pressure_full: None,
             });
         }
         for kind in ["cpu", "memory"] {
@@ -2649,6 +2703,9 @@ mod tests {
                         write_kbps: Some(1.0),
                         recv_kbps: Some(v),
                         send_kbps: Some(1.0),
+                        memory_with_swap: None,
+                        memory_pressure_some: None,
+                        memory_pressure_full: None,
                     }));
                 }
             }
@@ -2764,6 +2821,9 @@ mod tests {
             write_kbps: None,
             recv_kbps: None,
             send_kbps: None,
+            memory_with_swap: None,
+            memory_pressure_some: None,
+            memory_pressure_full: None,
         }
     }
 

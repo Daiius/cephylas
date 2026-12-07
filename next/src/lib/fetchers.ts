@@ -28,9 +28,19 @@ export type UsageSeries = z.infer<typeof seriesSchema>;
 // GET /usages/{kind} のレスポンス: コンテナ名 → 系列名 → 系列
 const usagesSchemas = {
   cpu: z.record(z.string(), z.object({ percentage: seriesSchema })),
-  memory: z.record(z.string(), z.object({ percentage: seriesSchema })),
+  // percentage は swap を含まない使用率、withSwap は swap 込みの使用率。
+  // withSwap を返さない古い core でも percentage は描けるように、省略を許す。
+  memory: z.record(
+    z.string(),
+    z.object({ percentage: seriesSchema, withSwap: seriesSchema.optional() }),
+  ),
   io: z.record(z.string(), z.object({ read: seriesSchema, write: seriesSchema })),
   net: z.record(z.string(), z.object({ recv: seriesSchema, send: seriesSchema })),
+  // メモリの PSI。止まっていた時間の割合 (%)
+  'memory-pressure': z.record(
+    z.string(),
+    z.object({ some: seriesSchema, full: seriesSchema }),
+  ),
 } as const;
 
 export type UsageKind = keyof typeof usagesSchemas;
