@@ -418,6 +418,12 @@ impl UsageCache {
         push_point(&mut self.host, point)
     }
 
+    /// 時刻が time_ms のホスト全体の点を、insert_host が追加できるなら true を返します
+    /// (ホスト全体の最新の点より新しい時刻であること)
+    pub fn accepts_host_at(&self, time_ms: i64) -> bool {
+        self.host.back().is_none_or(|last| time_ms > last.time_ms)
+    }
+
     /// キャッシュ全体で最新の点より WINDOW_MILLIS を超えて古い点を捨てます
     ///
     /// その tick でデータが来なかったコンテナにも掛かります

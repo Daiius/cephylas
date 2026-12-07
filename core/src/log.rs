@@ -808,18 +808,32 @@ fn record_tick<W: FnOnce(&str) -> Result<(), error::Error>>(
     ));
     let usages = match (container_usages, host_usage) {
         // コンテナの行の時刻を、ホスト全体の点にも使う
+        // ただし、その時刻ではホスト全体の点がキャッシュに入らない（最新の点より新しくない）なら、
+        // 行にホスト全体の値を付けない。時刻の進まないコンテナだけの tick では、行の時刻が
+        // Docker の古い時刻になり、直前のホストだけの行（壁時計の時刻）より前になりうる。
+        // 付けなかった値は記録されないので、下で前回の値を進めず、増分を次の点に含める
         (Some(mut usages), host_usage) => {
-            usages.host = host_usage;
+            let accepted = valid_time_millis(&usages.time).is_some_and(|time_ms|
+                log_cache.read()
+                    .expect("failed to get read lock for log_cache")
+                    .accepts_host_at(time_ms)
+            );
+            usages.host = host_usage.filter(|_| accepted);
             Some(usages)
         },
         // 記録できるコンテナが無い tick は、ホスト全体だけの行にする
         // 時刻は Docker の時刻が無いので、現在時刻（壁時計）を使う
-        (None, Some(host_usage)) => now_millis.map(|now_millis| Usages {
-            time: time::millis_to_iso8601(now_millis),
-            millis,
-            usages: HashMap::new(),
-            host: Some(host_usage),
-        }),
+        // 時計が戻っていて、その時刻ではキャッシュに入らないなら、行を書かない（増分は次の点に含める）
+        (None, Some(host_usage)) => now_millis
+            .filter(|now_millis| log_cache.read()
+                .expect("failed to get read lock for log_cache")
+                .accepts_host_at(*now_millis))
+            .map(|now_millis| Usages {
+                time: time::millis_to_iso8601(now_millis),
+                millis,
+                usages: HashMap::new(),
+                host: Some(host_usage),
+            }),
         (None, None) => None,
     };
 
@@ -3797,6 +3811,54 @@ mod tests {
         assert!(failed.is_err());
         assert!(logger.cache.read().unwrap().host().is_empty());
         assert_eq!(logger.state.prev_host.unwrap().stats, host_at(1));
+    }
+
+    #[test]
+    fn host_is_not_attached_to_a_line_with_a_stalled_container_time() {
+        // 全コンテナの Docker の時刻が 3 tick 続けて進まない場合
+        // 1・2 回目はホストだけの行（壁時計）、3 回目はコンテナの行が古い Docker の時刻で書かれる
+        let mut logger = Logger::new();
+        let now = BOUNDARY_MILLIS as i64;
+        let stalled = || Ok(collected(vec![("web", written("2026-01-01T00:00:00Z", 0))]));
+        logger.tick_with_host(Some(now), stalled(), host_at(1)).unwrap();
+        logger.tick_with_host(Some(now + 10_000), stalled(), host_at(2)).unwrap();
+        logger.tick_with_host(Some(now + 20_000), stalled(), host_at(3)).unwrap();
+        // 3 回目: コンテナの点は記録されるが、行の時刻（00:00:00）ではホストの点が入らないので付けない
+        assert!(logger.tick_with_host(Some(now + 30_000), stalled(), host_at(4)).unwrap());
+        let line = logger.lines.last().unwrap();
+        assert!(line.starts_with(r#"{"time":"2026-01-01T00:00:00Z""#), "{}", line);
+        assert!(!line.contains(r#""host""#), "{}", line);
+        // 前回の値は進めない（増分を次の点に含める）
+        assert_eq!(logger.state.prev_host.unwrap().stats, host_at(3));
+
+        // 次に時刻の進んだ tick で、2 tick 分（20 秒）の差分から 1 点を記録する
+        assert!(logger.tick_with_host(
+            Some(now + 40_000),
+            Ok(collected(vec![("web", written("2026-01-01T00:00:40Z", 0))])),
+            host_at(5),
+        ).unwrap());
+        assert_eq!(logger.host_cpu(), vec![
+            ("2026-01-01T00:00:10.000Z".to_string(), Some(25.0)),
+            ("2026-01-01T00:00:20.000Z".to_string(), Some(25.0)),
+            ("2026-01-01T00:00:40.000Z".to_string(), Some(25.0)),
+        ]);
+        let last = logger.cache.read().unwrap().host().back().copied().unwrap();
+        assert_eq!(last.cpu_some, Some(10.0));
+        assert_eq!(logger.state.prev_host.unwrap().stats, host_at(5));
+    }
+
+    #[test]
+    fn host_only_line_is_not_written_when_the_clock_goes_back() {
+        let mut logger = Logger::new();
+        let now = BOUNDARY_MILLIS as i64;
+        logger.tick_with_host(Some(now), Ok(collected(vec![])), host_at(1)).unwrap();
+        logger.tick_with_host(Some(now + 10_000), Ok(collected(vec![])), host_at(2)).unwrap();
+        // 時計が戻った: その時刻ではホストの点が入らないので、行を書かず、前回の値も進めない
+        assert!(!logger.tick_with_host(
+            Some(now + 5_000), Ok(collected(vec![])), host_at(3),
+        ).unwrap());
+        assert_eq!(logger.lines.len(), 1);
+        assert_eq!(logger.state.prev_host.unwrap().stats, host_at(2));
     }
 
     #[test]
