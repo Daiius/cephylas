@@ -12,6 +12,7 @@ import { ChartSkeleton } from '@/components/ChartSkeleton';
 import { Header } from '@/components/Header';
 import { FilterProvider } from '@/components/FilterContext';
 import { ContainerColorProvider } from '@/components/ContainerColorContext';
+import { TimeRangeProvider } from '@/components/TimeRangeContext';
 
 const SectionTitle = ({ children }: { children: string }) => (
   <h2 className='text-base font-bold px-2 pt-4'>{children}</h2>
@@ -21,6 +22,7 @@ export default function Home() {
   return (
     <FilterProvider>
       <ContainerColorProvider>
+      <TimeRangeProvider>
         <Header />
         <main className='px-4 pb-4'>
           {/* 先にホスト全体を見て、そのあとコンテナごとの内訳を見る */}
@@ -55,6 +57,7 @@ export default function Home() {
             </Suspense>
           </section>
         </main>
+      </TimeRangeProvider>
       </ContainerColorProvider>
     </FilterProvider>
   );
