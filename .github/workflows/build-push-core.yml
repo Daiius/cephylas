@@ -21,6 +21,8 @@ on:
 
 env:
   IMAGE_NAME: ghcr.io/daiius/cephylas
+  # core のイメージに効くパス。上の on.push.paths と同じものを並べる（ビルドする版 T と、latest の突き合わせ先 T を、この一覧で決める）
+  CORE_PATHS: core .github/workflows/build-push-core.yml
 
 jobs:
   build-and-push:
@@ -36,7 +38,23 @@ jobs:
       packages: write
 
     steps:
+      # T をパスで決めるので、履歴が要る。
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+
+      # ビルドするのは、この回の先頭から first-parent でたどって core を最後に変えたコミット T（promote の突き合わせ先と同じ決め方）。
+      # 1 回の push に複数のコミットが入り、最後が web だけでも、core の変更を含む T がビルドされ、`<T>` のタグが付く。
+      - name: Pick the commit to build
+        id: pick
+        run: |
+          # CORE_PATHS は空白で区切った一覧なので、わざと引用符で囲まない
+          # shellcheck disable=SC2086
+          T=$(git log -1 --first-parent --format=%H HEAD -- $CORE_PATHS)
+          [ -n "$T" ] || { echo "core を変えたコミットが見つからない" >&2; exit 1; }
+          git checkout --quiet --detach "$T"
+          echo "ビルドする版: $T（この回の先頭 ${{ github.sha }}）" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "sha=$T" >> "$GITHUB_OUTPUT"
 
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
@@ -44,12 +62,12 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # ここで push するのは `<SHA>`（と main 以外の枝ではその枝の名前）だけ。
-      # `latest` は、この回のあとの job「promote」が、main の先頭に突き合わせて動かす。
+      # ここで push するのは `<T>`（と main 以外の枝ではその枝の名前）だけ。
+      # `latest` は、この回のあとの job「promote」が、main で core を最後に変えたコミットに突き合わせて動かす。
       - name: Generate tags
         id: tags
         run: |
-          TAGS="${IMAGE_NAME}:${{ github.sha }}"
+          TAGS="${IMAGE_NAME}:${{ steps.pick.outputs.sha }}"
           if [ "${{ github.ref_name }}" != "main" ]; then
             BRANCH=$(echo "${{ github.ref_name }}" | sed 's/[^a-zA-Z0-9._-]/-/g')
             TAGS="${TAGS},${IMAGE_NAME}:${BRANCH}"
@@ -62,7 +80,7 @@ jobs:
           file: core/Dockerfile.prod
           # 版の照合用（GIT_COMMIT。40 桁）。VPS の入れ替えが、動いているイメージのコミットを読む
           build-args: |
-            GIT_COMMIT=${{ github.sha }}
+            GIT_COMMIT=${{ steps.pick.outputs.sha }}
           push: ${{ github.ref_name == 'main' || inputs.push }}
           tags: ${{ steps.tags.outputs.tags }}
 
@@ -129,7 +147,8 @@ jobs:
             fail "リモートの $DEFAULT_BRANCH の先頭を取得できない"
           fi
           # --first-parent: マージのコミットそのもの（main への push でビルドされた SHA）を選ぶ
-          if ! T=$(git log -1 --first-parent --format=%H "$head" -- core .github/workflows/build-push-core.yml) || [ -z "$T" ]; then
+          # shellcheck disable=SC2086
+          if ! T=$(git log -1 --first-parent --format=%H "$head" -- $CORE_PATHS) || [ -z "$T" ]; then
             fail "$DEFAULT_BRANCH の履歴から、core を最後に変えたコミットを決められない"
           fi
           cands=("$T")
@@ -145,7 +164,7 @@ jobs:
             esac
           done
           if [ -z "$src" ]; then
-            note "latest を動かさない: 指すべき版 T（$T）のイメージがまだ無い（ビルド中か、失敗した）。T の回が終われば付く。失敗していれば T の回を再実行する"
+            note "latest を動かさない: 指すべき版 T（$T）のイメージがまだ無い（ビルド中か、失敗した）。T の回が終われば付く。失敗していれば、その回を再実行するか、main で workflow_dispatch を起動する（T をビルドし直す）"
             exit 0
           fi
           rc=0
