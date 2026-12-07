@@ -65,7 +65,7 @@ core は [02](./02-core.md)、web は [03](./03-web.md)、公開範囲は [04](.
 |---|---|---|
 | Host CPU usage (%) | % | 1 本（全コアを使い切ると 100 %） |
 | Host memory usage (%) | % | memory（実線）と swap（破線） |
-| Host pressure (%) | % | cpu / memory / io の 3 色。それぞれ some（実線）と full（破線） |
+| Host pressure (%) | % | cpu / memory / io の 3 色。some（実線）と、memory / io の full（破線） |
 
 **Containers** は次の 5 枚で、全コンテナを 1 枚に重ねて描く。
 

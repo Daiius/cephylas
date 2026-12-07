@@ -20,9 +20,11 @@ export const HostPressureChart = async ({
   if (!response.ok) return (<div>ホストの pressure を取得できませんでした</div>);
   const p = response.data;
 
-  // 資源ごとに 1 色。some が実線、full が破線
-  const pairs: [HostResource, UsageSeries, UsageSeries][] = [
-    ['cpu', p.cpuSome, p.cpuFull],
+  // 資源ごとに 1 色。some が実線、full が破線。
+  // cpu の full は描かない: ホスト全体 (root cgroup) の cpu full は、カーネル 5.13 以降は
+  // 常に 0 で、線を足しても読み取りの邪魔になるだけである (API は cpuFull も返す)。
+  const pairs: [HostResource, UsageSeries, UsageSeries | null][] = [
+    ['cpu', p.cpuSome, null],
     ['memory', p.memorySome, p.memoryFull],
     ['io', p.ioSome, p.ioFull],
   ];
@@ -34,12 +36,14 @@ export const HostPressureChart = async ({
       borderDash: [1, 0],
       ...hostColor(resource),
     },
-    {
-      label: `${resource} full`,
-      data: toPoints(full),
-      borderDash: [5, 5],
-      ...hostColor(resource),
-    },
+    ...(full
+      ? [{
+          label: `${resource} full`,
+          data: toPoints(full),
+          borderDash: [5, 5],
+          ...hostColor(resource),
+        }]
+      : []),
   ]);
 
   return (

@@ -50,8 +50,11 @@ Chart.js で描画する。
   `fetchHostUsages` の `kind` は `cpu` / `memory` / `pressure`。
   どちらも同じ内部の関数（`fetchCore`）で、取得・ステータスの確認・検証を行う。
 - **swap と PSI を返さない古い core でも、ほかのチャートは今までどおり表示する。**
-  - `/usages/memory` の `withSwap` は省略を許して検証する。どのコンテナにも無ければ、
-    Memory チャートの切り替え（§チャート）を出さず、swap を含まない値だけを描く。
+  - `/usages/memory` の `withSwap` は省略を許して検証する。**どのコンテナの `withSwap` にも
+    `null` でない値が 1 つも無ければ**、Memory チャートの切り替え（§チャート）を出さず、
+    swap を含まない値だけを描く。`withSwap` を返さない古い core と、cgroup を読めない新しい core
+    （`withSwap` が全点 `null`）の両方が該当する。選んでも線が描かれない切り替えを出さないためである。
+    ⚠ 代償として、マウントを足した直後など、値が入り始めるまでは切り替えが出ない。
   - `/usages/memory-pressure` が無い（404）場合は、そのチャートの代わりに
     「取得できませんでした」という文言を出す。ほかのチャートには影響しない。
 - **ホスト全体の API を返さない古い core でも、ほかのチャートは今までどおり表示する。**
@@ -124,6 +127,9 @@ Host のチャートの Server Component（`HostCpuChart.tsx` など）は、系
 `next/src/components/Chart.tsx`（Client Component）が Chart.js を包む。
 
 - 折れ線で、点は通常は描かない（ホバー時だけ出す）。アニメーションは無効。
+- **描画領域の高さは固定値である。** 幅 640px 未満（SP）は 280px、それ以上（PC）は 420px。
+  画面の高さに比例させない（縦長の画面ほど 1 枚が伸び、全体を見渡せなくなるため）。
+  読み込み中の枠（`ChartSkeleton`）は、タイトルと凡例の分（約 80px）を足した 360px / 500px である。
 - **横軸は時刻**。目盛の単位は Chart.js に自動で選ばせ、目盛の境界に合わせて範囲を広げる
   （`bounds: 'ticks'`）。24 時間なら 1 時間刻み、短い範囲なら分刻みで、
   キリのよい時刻に目盛が来る。表示は `HH:mm` である。
@@ -152,7 +158,7 @@ Host のチャートの Server Component（`HostCpuChart.tsx` など）は、系
 - 両方の系列は 1 回の取得で受け取っている（§データ取得）。**切り替えで core に取り直さない。**
 - 既定は RAM である。**選んだ表示は保存しない**（リロードで RAM に戻る。フィルタと同じ扱い）。
 - タイトルは、RAM では `Memory usage (%)`、RAM+swap では `Memory usage incl. swap (%)` である。
-- core が swap 込みの値を返さない場合は、切り替えを出さない（§データ取得）。
+- swap 込みの値が 1 つも無い場合は、切り替えを出さない（§データ取得）。
 
 ### ホスト全体のチャート
 
@@ -162,7 +168,7 @@ Host のチャートの Server Component（`HostCpuChart.tsx` など）は、系
 |---|---|---|
 | CPU | `Host CPU usage (%)` | `cpu` の 1 本 |
 | メモリ | `Host memory usage (%) — solid: memory, dashed: swap` | `memory`（実線）と `swap`（破線） |
-| PSI | `Host pressure (%) — solid: some, dashed: full` | cpu / memory / io のそれぞれに some（実線）と full（破線）。計 6 本 |
+| PSI | `Host pressure (%) — solid: some, dashed: full` | cpu / memory / io の some（実線）と、memory / io の full（破線）。計 5 本。cpu の full は、ホスト全体ではカーネル 5.13 以降常に 0 なので描かない（API は返す） |
 
 - **データセットは `containerName` を持たない。** そのため、フィルタ（§凡例兼フィルタ）の対象にならず、
   色の割り当て（§色）にも名前を登録しない。

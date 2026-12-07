@@ -29,8 +29,12 @@ export const MemoryChart = async ({
     label: containerName,
     data: toPoints(usages[containerName].percentage),
   }));
-  // 古い core は withSwap を返さない。そのときは切り替えを出さない
-  const hasWithSwap = names.some((name) => usages[name].withSwap !== undefined);
+  // swap 込みの値が 1 つも無ければ、切り替えを出さない (選んでも線が描かれないため)。
+  // - 古い core: withSwap を返さない
+  // - 新しい core で cgroup を読めない (マウントが無いなど): withSwap は全点 null
+  const hasWithSwap = names.some((name) =>
+    usages[name].withSwap?.v.some((v) => v !== null),
+  );
   const withSwap: AppDataset[] | null = hasWithSwap
     ? names.map((containerName) => {
         const series = usages[containerName].withSwap;
