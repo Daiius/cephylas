@@ -1191,32 +1191,6 @@ fn log_daily<T: AsRef<std::path::Path>, S: AsRef<str>>(
     Ok(())
 }
 
-pub fn custom_dump(json: &json::JsonValue) -> String {
-    match json {
-        json::JsonValue::Object(o) => {
-            let entries: Vec<String> = o.iter()
-                .map(|(k,v)| format!("\"{}\":{}", k, custom_dump(v)))
-                .collect();
-            format!("{{{}}}", entries.join(","))
-        },
-        json::JsonValue::Array(a) => {
-            let elements: Vec<String> = a.iter()
-                .map(custom_dump)
-                .collect();
-            format!("[{}]", elements.join(","))
-        }
-        json::JsonValue::Number(n) => {
-            let (_, _, exponent) = n.as_parts();
-            if exponent != 0 {
-                format!("{:.2}", json.as_f64().unwrap())
-            } else {
-                n.to_string()
-            }
-        }
-        _ => json.dump(),
-    }
-}
-
 /// 1 tick 分の使用率をキャッシュへ入れ、古くなった点を捨てます
 /// tick の時刻を記録に使えなければ、何も入れずに false を返します
 fn store_usages(
