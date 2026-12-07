@@ -24,6 +24,12 @@ pub struct UsagePoint {
     pub write_kbps: Option<f32>,
     pub recv_kbps: Option<f32>,
     pub send_kbps: Option<f32>,
+    /// swap 込みのメモリ使用率（%）
+    pub memory_with_swap: Option<f32>,
+    /// メモリの PSI（%）。1つでもタスクがメモリ待ちで止まっていた時間の割合
+    pub memory_pressure_some: Option<f32>,
+    /// メモリの PSI（%）。全タスクがメモリ待ちで止まっていた時間の割合
+    pub memory_pressure_full: Option<f32>,
 }
 
 /// APIが返す系列の種類
@@ -36,6 +42,9 @@ pub enum Series {
     IoWrite,
     NetRecv,
     NetSend,
+    MemoryWithSwap,
+    MemoryPressureSome,
+    MemoryPressureFull,
 }
 
 impl Series {
@@ -48,6 +57,9 @@ impl Series {
             Series::IoWrite => point.write_kbps,
             Series::NetRecv => point.recv_kbps,
             Series::NetSend => point.send_kbps,
+            Series::MemoryWithSwap => point.memory_with_swap,
+            Series::MemoryPressureSome => point.memory_pressure_some,
+            Series::MemoryPressureFull => point.memory_pressure_full,
         }
     }
 
@@ -70,6 +82,14 @@ impl Series {
                 "{{\"time\":\"{}\",\"percentage\":{}}}",
                 time,
                 option_to_string(point.memory),
+            ),
+            // コンテナ別の API からは使わない系列。値を1つだけ持つ形で出す
+            Series::MemoryWithSwap
+            | Series::MemoryPressureSome
+            | Series::MemoryPressureFull => format!(
+                "{{\"time\":\"{}\",\"percentage\":{}}}",
+                time,
+                option_to_string(self.raw_value(point)),
             ),
             Series::IoRead | Series::IoWrite => format!(
                 "{{\"time\":\"{}\",\"readkBps\":{},\"writekBps\":{}}}",
@@ -94,6 +114,7 @@ pub enum UsageKind {
     Memory,
     Io,
     Net,
+    MemoryPressure,
 }
 
 impl UsageKind {
@@ -104,6 +125,7 @@ impl UsageKind {
             "memory" => Some(UsageKind::Memory),
             "io" => Some(UsageKind::Io),
             "net" => Some(UsageKind::Net),
+            "memory-pressure" => Some(UsageKind::MemoryPressure),
             _ => None,
         }
     }
@@ -112,9 +134,16 @@ impl UsageKind {
     pub fn series(self) -> &'static [(&'static str, Series)] {
         match self {
             UsageKind::Cpu => &[("percentage", Series::Cpu)],
-            UsageKind::Memory => &[("percentage", Series::Memory)],
+            UsageKind::Memory => &[
+                ("percentage", Series::Memory),
+                ("withSwap", Series::MemoryWithSwap),
+            ],
             UsageKind::Io => &[("read", Series::IoRead), ("write", Series::IoWrite)],
             UsageKind::Net => &[("recv", Series::NetRecv), ("send", Series::NetSend)],
+            UsageKind::MemoryPressure => &[
+                ("some", Series::MemoryPressureSome),
+                ("full", Series::MemoryPressureFull),
+            ],
         }
     }
 }
@@ -420,6 +449,9 @@ mod tests {
             write_kbps: Some(value as f32),
             recv_kbps: Some(value as f32),
             send_kbps: Some(value as f32),
+            memory_with_swap: None,
+            memory_pressure_some: None,
+            memory_pressure_full: None,
         }
     }
 
@@ -437,8 +469,9 @@ mod tests {
 
     #[test]
     fn point_is_small() {
-        // 時刻 8 + Option<f32> 8 × 6（速度を小数にしても、整数のときと変わらない）
-        assert_eq!(std::mem::size_of::<UsagePoint>(), 56);
+        // 時刻 8 + Option<f32> 8 × 9
+        // (24 時間・1 コンテナで約 0.7MB。13 コンテナで約 9MB)
+        assert_eq!(std::mem::size_of::<UsagePoint>(), 80);
     }
 
     #[test]
@@ -968,6 +1001,9 @@ mod tests {
             write_kbps: None,
             recv_kbps: Some(0.35),
             send_kbps: Some(3456.789),
+            memory_with_swap: None,
+            memory_pressure_some: None,
+            memory_pressure_full: None,
         };
         assert_eq!(
             Series::Cpu.point_to_json(&p),

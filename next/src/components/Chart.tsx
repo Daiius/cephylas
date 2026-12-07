@@ -1,7 +1,7 @@
 'use client'
 
 import { clsx } from 'clsx'
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, type ReactNode } from 'react'
 
 import { Chart as ChartJs, type ChartDataset } from 'chart.js/auto';
 import 'chartjs-adapter-luxon';
@@ -28,6 +28,8 @@ export type ChartProps = {
   title?: string;
   yLabel?: string;
   className?: string;
+  /** タイトルの横に置く操作 (表示の切り替えなど) */
+  titleAddon?: ReactNode;
 };
 
 export const Chart = ({
@@ -36,6 +38,7 @@ export const Chart = ({
   title,
   yLabel,
   className,
+  titleAddon,
 }: ChartProps) => {
   const refCanvas = useRef<HTMLCanvasElement | null>(null);
   const refChart = useRef<ChartJs<'line', TimedSeries> | null>(null);
@@ -161,8 +164,11 @@ export const Chart = ({
 
   return (
     <div className='w-full mb-2'>
-      {title && (
-        <h3 className='text-sm font-semibold px-2 pt-2'>{title}</h3>
+      {(title || titleAddon) && (
+        <div className='flex flex-wrap items-center gap-x-3 gap-y-1 px-2 pt-2'>
+          {title && <h3 className='text-sm font-semibold'>{title}</h3>}
+          {titleAddon}
+        </div>
       )}
       <MiniLegend datasets={datasets} colorOf={colorOf} />
       <div className='w-full h-[75svh]'>

@@ -37,12 +37,17 @@
 - **Docker ソケットを読み取り専用でマウントする。** core は `/var/run/docker.sock` を読む。
   rootless Docker など、ホスト側のソケットの場所が違う環境では、環境変数 `DOCKER_SOCK` で
   場所を指定する（未設定なら `/var/run/docker.sock`）。
+- **コンテナの cgroup が並ぶディレクトリを、読み取り専用で `/host/cgroup` にマウントする**
+  （swap と PSI のため。[02](./02-core.md) §cgroup から読む値）。場所は環境変数 `CGROUP_DIR` で
+  指定する（未設定なら `/sys/fs/cgroup/system.slice`）。rootless Docker では
+  `/sys/fs/cgroup/user.slice/user-<uid>.slice/user@<uid>.service/user.slice` である。
+  場所が違っても起動は失敗せず、swap と PSI が `null` になるだけである。
 
 🔒 **dev の都合を `compose.yml` に入れない。** `compose.yml` は本番も読む。
 dev だけに要る設定は `compose.dev.yml` に置く。本番は `compose.dev.yml` を読まない。
 
 ⚠ ファイルを明示して読むので、`compose.override.yml` は自動では読まれない。
-開発機ごとの調整は、環境変数（`DOCKER_SOCK`）で行う。
+開発機ごとの調整は、環境変数（`DOCKER_SOCK`・`CGROUP_DIR`）で行う。
 
 ### リポジトリ内のログ
 
@@ -104,6 +109,14 @@ dev だけに要る設定は `compose.dev.yml` に置く。本番は `compose.de
   直接さらさない理由の 1 つである。⚠ ソケットのマウントは、本番が読む compose
   （`compose.yml` / `compose.prod.yml`）には書かれていない（dev は `compose.dev.yml` が持つ）。
   本番での与え方は運用側の設定である（要確認）。
+- **core はコンテナの cgroup を読み取り専用で読む**（swap と PSI のため）。`compose.prod.yml` は
+  `/sys/fs/cgroup/system.slice` を `/host/cgroup` に `:ro` でマウントする
+  （cgroup v2・systemd の cgroup driver の場合）。
+  - **書き込みはできない。** 読み取り専用のマウントへの書き込みはカーネルが拒否する。
+    付け直すには `CAP_SYS_ADMIN` が要り、core のコンテナには与えていない（`privileged` も付けない）。
+  - **マウントは cgroup 全体ではなく、コンテナの cgroup が並ぶディレクトリに絞る。**
+  - 増える権限は小さい。core は Docker ソケット（ホストの root と同等）をすでに持っている。
+  - マウントが無くても core は動き、swap と PSI が `null` になるだけである（web は切り替えを出さない）。
 
 ### ベースイメージ
 

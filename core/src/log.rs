@@ -2,6 +2,7 @@
 use std::collections::HashMap;
 
 use json;
+use super::cgroup;
 use super::error;
 use super::log_cache;
 use super::time;
@@ -67,6 +68,8 @@ pub struct Stats {
     memory: MemoryStats,
     io: IoStats,
     net: NetStats,
+    /// Docker の stats API が返さない値（swap・PSI）。ホストの cgroup から読む
+    cgroup: cgroup::CgroupStats,
 }
 impl Default for Stats {
     fn default() -> Self {
@@ -82,6 +85,7 @@ impl Default for Stats {
                 recv: None, send: None,
                 recv_by_interface: Vec::new(), send_by_interface: Vec::new(),
             },
+            cgroup: cgroup::CgroupStats::default(),
         }
     }
 }
@@ -127,21 +131,38 @@ pub struct MemoryUsage {
     percentage: Option<f32>,
     used: Option<u64>,
     available: Option<u64>,
+    /// swap の使用量（バイト）
+    swap: Option<u64>,
+    /// swap 込みの使用率（%）
+    percentage_with_swap: Option<f32>,
+    /// PSI の some / full（%）
+    pressure_some: Option<f32>,
+    pressure_full: Option<f32>,
 }
 impl std::fmt::Display for MemoryUsage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{{\"percentage\":{0},\"used\":{1},\"available\":{2}}}",
+            "{{\"percentage\":{0},\"used\":{1},\"available\":{2},\
+              \"swap\":{3},\"percentageWithSwap\":{4},\
+              \"pressureSome\":{5},\"pressureFull\":{6}}}",
             option_to_string(self.percentage),
             option_to_string(self.used),
             option_to_string(self.available),
+            option_to_string(self.swap),
+            option_to_string(self.percentage_with_swap),
+            option_to_string(self.pressure_some),
+            option_to_string(self.pressure_full),
         )
     }
 }
 impl Default for MemoryUsage {
     fn default() -> Self {
-        MemoryUsage { percentage: None, used: None, available: None }
+        MemoryUsage {
+            percentage: None, used: None, available: None,
+            swap: None, percentage_with_swap: None,
+            pressure_some: None, pressure_full: None,
+        }
     }
 }
 #[allow(non_snake_case)]
@@ -326,9 +347,11 @@ where
     ))
 }
 
-fn get_container_names<T: AsRef<std::path::Path>>(
+/// 動いているコンテナの (名前, ID) を返します
+/// ID を取れなかったコンテナは、ID が空になります（cgroup の値が無いだけで、記録は続ける）
+fn get_containers<T: AsRef<std::path::Path>>(
     socket_path: T,
-) -> Result<Vec<String>, error::Error> {
+) -> Result<Vec<(String, String)>, error::Error> {
     let response = call_docker_api(
         socket_path, DOCKER_API_CONTAINERS,
     )?;
@@ -339,14 +362,17 @@ fn get_container_names<T: AsRef<std::path::Path>>(
     
     let members = json_body.members();
     let mut failed_to_get_name = false;
-    let container_names: Vec<String> = members.map(
-        |ref m| m["Names"][0].as_str()
-            .unwrap_or_else(|| {
-                failed_to_get_name = true;
-                ""
-            })
-            .replace("/", "")
-            .to_string()
+    let containers: Vec<(String, String)> = members.map(
+        |ref m| (
+            m["Names"][0].as_str()
+                .unwrap_or_else(|| {
+                    failed_to_get_name = true;
+                    ""
+                })
+                .replace("/", "")
+                .to_string(),
+            m["Id"].as_str().unwrap_or("").to_string(),
+        )
     ).collect();
 
     if failed_to_get_name {
@@ -355,7 +381,7 @@ fn get_container_names<T: AsRef<std::path::Path>>(
         ));
     }
 
-    Ok(container_names)
+    Ok(containers)
 }
 
 fn get_container_stats<
@@ -515,7 +541,8 @@ fn reshape_json(
             recv: total_of(&net_rx),
             send_by_interface: net_tx,
             recv_by_interface: net_rx,
-        }
+        },
+        cgroup: cgroup::CgroupStats::default(),
     }
 }
 
@@ -531,13 +558,23 @@ fn get_containers_stats<T: AsRef<std::path::Path>>(
     socket_path: T,
 ) -> Result<Collected, error::Error> {
     // 一覧を取れなければ、その tick は失敗として扱う
-    let container_names = get_container_names(&socket_path)?;
+    let containers = get_containers(&socket_path)?;
+    let ids: HashMap<String, String> = containers.iter().cloned().collect();
+    let container_names = containers.into_iter().map(|(name, _)| name).collect();
+    let cgroup_root = std::path::Path::new(cgroup::CGROUP_ROOT);
 
     // in one-shot mode, pre-stats are not available.
     // we have to take diff by ourselves
     Ok(collect_stats(
         container_names,
-        |container_name| get_container_stats(&socket_path, container_name),
+        |container_name| {
+            let mut stats = get_container_stats(&socket_path, container_name)?;
+            // swap と PSI は Docker の stats の直後に読む（経過時間は Docker の時刻の差を使う）
+            if let Some(id) = ids.get(container_name) {
+                stats.cgroup = cgroup::read_container_stats(cgroup_root, id);
+            }
+            Ok(stats)
+        },
     ))
 }
 
@@ -870,6 +907,23 @@ fn rate_kb_per_s(
         .filter(|rate| rate.is_finite())
 }
 
+/// PSI の累計（µs）の差分を経過時間で割り、止まっていた時間の割合（%）にします
+/// µs / (ms × 1000) × 100 = µs / ms / 10
+///
+/// 累計が前回より小さい（コンテナの作り直しなど）場合は 0 です
+/// 読み取りの時刻のずれで 100% をわずかに超えることがあるので、100% で頭打ちにします
+fn pressure_percentage(
+    current: Option<u64>,
+    previous: Option<u64>,
+    elapsed_millis: u64,
+) -> Option<f32> {
+    current.zip(previous)
+        .map(|(a, b)| a.saturating_sub(b))
+        .map(|us| (us as f64 / elapsed_millis as f64 / 10_f64) as f32)
+        .filter(|p| p.is_finite())
+        .map(|p| p.min(100.0))
+}
+
 /// 前回の tick との差分から、1 tick 分の使用率を求めます
 ///
 /// 次のコンテナは、その tick では記録しません（次の tick から記録される）
@@ -954,6 +1008,23 @@ fn calc_usages_with(
             .zip(stats.memory.available)
             .map(|(a,b)| ((a as f64) / (b as f64) * 100_f64) as f32)
             .filter(|p| p.is_finite());
+        // swap 込み。分母は swap を含まない使用率と同じ（100% を超えうる）
+        let memory_with_swap_percentage = stats.memory.used
+            .zip(stats.cgroup.swap)
+            .map(|(used, swap)| used.saturating_add(swap))
+            .zip(stats.memory.available)
+            .map(|(a,b)| ((a as f64) / (b as f64) * 100_f64) as f32)
+            .filter(|p| p.is_finite());
+        let pressure_some = pressure_percentage(
+            stats.cgroup.memory_pressure_some,
+            prev_stats.cgroup.memory_pressure_some,
+            elapsed_millis,
+        );
+        let pressure_full = pressure_percentage(
+            stats.cgroup.memory_pressure_full,
+            prev_stats.cgroup.memory_pressure_full,
+            elapsed_millis,
+        );
 
         // IO calculations
         let io_read_kb_per_s = rate_kb_per_s(
@@ -985,6 +1056,10 @@ fn calc_usages_with(
                     percentage: memory_percentage,
                     used: stats.memory.used,
                     available: stats.memory.available,
+                    swap: stats.cgroup.swap,
+                    percentage_with_swap: memory_with_swap_percentage,
+                    pressure_some,
+                    pressure_full,
                 },
                 io: IoUsage {
                     readkBps: io_read_kb_per_s,
@@ -1070,6 +1145,9 @@ fn store_usages(
                 write_kbps: usage.io.writekBps,
                 recv_kbps: usage.net.recvkBps,
                 send_kbps: usage.net.sendkBps,
+                memory_with_swap: usage.memory.percentage_with_swap,
+                memory_pressure_some: usage.memory.pressure_some,
+                memory_pressure_full: usage.memory.pressure_full,
             },
         );
     }
@@ -1168,6 +1246,12 @@ fn json_to_usage(
                         percentage: v["memory"]["percentage"].as_f32(),
                         used: v["memory"]["used"].as_u64(),
                         available: v["memory"]["available"].as_u64(),
+                        // 項目を足す前の行には無い（null として読む）
+                        swap: v["memory"]["swap"].as_u64(),
+                        percentage_with_swap:
+                            v["memory"]["percentageWithSwap"].as_f32(),
+                        pressure_some: v["memory"]["pressureSome"].as_f32(),
+                        pressure_full: v["memory"]["pressureFull"].as_f32(),
                     },
                     io: IoUsage {
                         readkB: v["io"]["readkB"].as_u64(),
@@ -2504,28 +2588,74 @@ mod tests {
     }
 
     #[test]
+    fn pressure_is_the_share_of_stalled_time() {
+        // 10 秒（10000 ms）のうち 0.5 秒（500000 µs）止まっていれば 5%
+        assert_eq!(pressure_percentage(Some(1_500_000), Some(1_000_000), 10_000), Some(5.0));
+        // 累計が戻った（コンテナの作り直しなど）ら 0
+        assert_eq!(pressure_percentage(Some(10), Some(1_000_000), 10_000), Some(0.0));
+        // 読み取りの時刻のずれで 100% を超えても、100% で頭打ち
+        assert_eq!(pressure_percentage(Some(10_200_000), Some(0), 10_000), Some(100.0));
+        // どちらかが無ければ null
+        assert_eq!(pressure_percentage(Some(1), None, 10_000), None);
+        assert_eq!(pressure_percentage(None, Some(1), 10_000), None);
+    }
+
+    #[test]
+    fn memory_with_swap_needs_the_swap_value() {
+        let prev = stats_map(vec![("web", stats_at(
+            "2026-01-01T00:00:00Z", 0, 0, (0, 0), (0, 0),
+        ))]);
+        // cgroup を読めなかった（マウントが無い）: swap 込みは null、swap を含まない値は出る
+        let now = stats_map(vec![("web", stats_at(
+            "2026-01-01T00:00:10Z", 0, 0, (0, 0), (0, 0),
+        ))]);
+        let usages = calc_usages(TICK_MILLIS, &now, &prev).unwrap();
+        let memory = &usages.usages["web"].memory;
+        assert_eq!(memory.percentage, Some(20.0));
+        assert_eq!(memory.percentage_with_swap, None);
+        assert_eq!(memory.pressure_some, None);
+        // swap が 0 なら、swap を含まない値と同じ
+        let mut web = stats_at("2026-01-01T00:00:10Z", 0, 0, (0, 0), (0, 0));
+        web.cgroup.swap = Some(0);
+        let usages = calc_usages(TICK_MILLIS, &stats_map(vec![("web", web)]), &prev).unwrap();
+        assert_eq!(usages.usages["web"].memory.percentage_with_swap, Some(20.0));
+    }
+
+    #[test]
     fn log_line_format_is_unchanged() {
         // キー名・構造・並びは変えない。速度（kBps）だけが小数2桁になる
-        let prev = stats_map(vec![
-            ("web", stats_at(
-                "2026-01-01T00:00:00.023034093Z",
-                1_000_000_000, 50_000_000_000, (1000, 2000), (3000, 4000),
-            )),
-        ]);
-        let now = stats_map(vec![
-            ("web", stats_at(
-                "2026-01-01T00:00:10.023034093Z",
-                1_003_000_000, 69_860_000_000,
-                (4_161_000, 48_689_000), (40_004_000, 14_000),
-            )),
-        ]);
+        // memory の後ろの4項目（swap・PSI）は足したもの。前からある項目の並びは変えない
+        let mut prev_web = stats_at(
+            "2026-01-01T00:00:00.023034093Z",
+            1_000_000_000, 50_000_000_000, (1000, 2000), (3000, 4000),
+        );
+        prev_web.cgroup = cgroup::CgroupStats {
+            swap: Some(50_000),
+            memory_pressure_some: Some(1_000_000),
+            memory_pressure_full: Some(500_000),
+        };
+        let mut now_web = stats_at(
+            "2026-01-01T00:00:10.023034093Z",
+            1_003_000_000, 69_860_000_000,
+            (4_161_000, 48_689_000), (40_004_000, 14_000),
+        );
+        // 10 秒間に some が 0.5 秒、full が 0.1 秒
+        now_web.cgroup = cgroup::CgroupStats {
+            swap: Some(100_000),
+            memory_pressure_some: Some(1_500_000),
+            memory_pressure_full: Some(600_000),
+        };
+        let prev = stats_map(vec![("web", prev_web)]);
+        let now = stats_map(vec![("web", now_web)]);
         let usages = calc_usages(TICK_MILLIS, &now, &prev).unwrap();
         assert_eq!(
             usages.to_string(),
             concat!(
                 r#"{"time":"2026-01-01T00:00:10.023034093Z","millis":10000,"stats":{"#,
                 r#""web":{"cpu":{"percentage":0.03,"total":3,"system":19860,"ncpu":2},"#,
-                r#""memory":{"percentage":20.00,"used":200000,"available":1000000},"#,
+                r#""memory":{"percentage":20.00,"used":200000,"available":1000000,"#,
+                r#""swap":100000,"percentageWithSwap":30.00,"#,
+                r#""pressureSome":5.00,"pressureFull":1.00},"#,
                 r#""io":{"readkB":4161,"writekB":48689,"readkBps":416.00,"writekBps":4868.70},"#,
                 r#""net":{"recvkB":40004,"sendkB":14,"recvkBps":4000.10,"sendkBps":1.00}}}}"#,
             ),
@@ -2537,11 +2667,17 @@ mod tests {
         let line = concat!(
             r#"{"time":"2026-01-01T00:00:10.023034093Z","millis":10000,"stats":{"#,
             r#""web":{"cpu":{"percentage":0.03,"total":3,"system":19860,"ncpu":2},"#,
-            r#""memory":{"percentage":3.64,"used":36696064,"available":1007222784},"#,
+            r#""memory":{"percentage":3.64,"used":36696064,"available":1007222784,"#,
+            r#""swap":4096,"percentageWithSwap":3.64,"pressureSome":0.25,"pressureFull":null},"#,
             r#""io":{"readkB":4161,"writekB":48689,"readkBps":11.50,"writekBps":0.35},"#,
             r#""net":{"recvkB":4,"sendkB":9,"recvkBps":33.00,"sendkBps":0.00}}}}"#,
         );
         let usages = json_to_usage(&json::parse(line).unwrap()).unwrap();
+        let memory = &usages.usages["web"].memory;
+        assert_eq!(memory.swap, Some(4096));
+        assert_eq!(memory.percentage_with_swap, Some(3.64));
+        assert_eq!(memory.pressure_some, Some(0.25));
+        assert_eq!(memory.pressure_full, None);
         let web = &usages.usages["web"];
         assert_eq!(web.io.readkB, Some(4161));
         assert_eq!(web.io.writekB, Some(48689));
@@ -2937,9 +3073,11 @@ mod tests {
         );
         let line = usage.to_string();
         assert!(json::parse(&line).is_ok(), "{}", line);
-        assert!(line.contains(
-            r#""memory":{"percentage":null,"used":5,"available":0}"#
-        ), "{}", line);
+        // swap・PSI を読めなかった場合も null で出る
+        assert!(line.contains(concat!(
+            r#""memory":{"percentage":null,"used":5,"available":0,"#,
+            r#""swap":null,"percentageWithSwap":null,"pressureSome":null,"pressureFull":null}"#,
+        )), "{}", line);
     }
 
     #[test]

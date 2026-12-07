@@ -61,7 +61,7 @@ cephylas/
 ├── prd/                  # この PRD
 ├── nginx.conf            # 本番 VPS の nginx 設定（dev では使わない）
 ├── compose.yml           # core の定義（dev と本番の両方が読む）
-├── compose.dev.yml       # dev 用の上書き（メモリ制限の緩和、Docker ソケット）
+├── compose.dev.yml       # dev 用の上書き（メモリ制限の緩和、Docker ソケット、cgroup）
 ├── compose.prod.yml      # 本番用の上書き（nginx を追加）
 ├── AGENTS.md             # 開発ガイド（コーディングエージェント共通）
 └── CLAUDE.md             # AGENTS.md を読むだけの入口

@@ -19,10 +19,10 @@ Chart.js で描画する。
 | `/` | `next/src/app/page.tsx` | Partial Prerender（外枠は静的、チャートはストリーミング） |
 | `/about` | `next/src/app/about/page.tsx` | 静的 |
 
-`/` は 4 つのチャートをそれぞれ `<Suspense>` で包む。フォールバックは `ChartSkeleton` である。
+`/` は 5 つのチャートをそれぞれ `<Suspense>` で包む。フォールバックは `ChartSkeleton` である。
 1 枚の取得が遅くても、他のチャートと外枠の表示を止めない。
 
-全体を `FilterProvider` と `ContainerColorProvider` で包み、4 枚のチャートが
+全体を `FilterProvider` と `ContainerColorProvider` で包み、5 枚のチャートが
 フィルタの状態と色の割り当て（§色）を共有する。
 
 ## データ取得
@@ -30,12 +30,17 @@ Chart.js で描画する。
 🔒 **core の API を叩くのは Server Component だけである**（[01](./01-architecture.md) §通信の向き）。
 
 **チャート 1 枚につき 1 リクエスト**である。core の `/usages/{kind}` が全コンテナ分の系列を
-まとめて返す（[02](./02-core.md) §REST API（現行））。1 回の表示で core に送るのは 4 本である。
+まとめて返す（[02](./02-core.md) §REST API（現行））。1 回の表示で core に送るのは 5 本である。
 **`/usages` を持たない古い core では表示できない**（以前あった、コンテナ別の API から
 組み立てる互換の経路は、本番の core の更新後に削除した）。
 
 - 取得関数は `next/src/lib/fetchers.ts` の `fetchUsages(kind)` の 1 つである。
-  `kind` は `cpu` / `memory` / `io` / `net`。
+  `kind` は `cpu` / `memory` / `io` / `net` / `memory-pressure`。
+- **swap と PSI を返さない古い core でも、ほかのチャートは今までどおり表示する。**
+  - `/usages/memory` の `withSwap` は省略を許して検証する。どのコンテナにも無ければ、
+    Memory チャートの切り替え（§チャート）を出さず、swap を含まない値だけを描く。
+  - `/usages/memory-pressure` が無い（404）場合は、そのチャートの代わりに
+    「取得できませんでした」という文言を出す。ほかのチャートには影響しない。
 - API の URL は環境変数 `API_URL` から読む。未設定なら `http://localhost:7878` を使う
   （dev で core を手元に立てたときの既定）。
 - **core へのすべての fetch に、Cloudflare Access のサービストークンのヘッダを付けられる。**
@@ -71,8 +76,10 @@ Chart.js のデータセットに変換する。
   この並びはデータセットと凡例の順序である。**色はここでは付けない**（§色）。
 - 点は `{ x: t[i], y: v[i] }` である。**`x` は数値**（エポックからのミリ秒）で、
   Chart.js の時間軸にそのまま渡す。
-- CPU とメモリは 1 コンテナにつき 1 本、IO とネットワークは 1 コンテナにつき 2 本
-  （read と write、recv と send）のデータセットを作る。1 本目が実線、2 本目が破線である。
+- CPU とメモリは 1 コンテナにつき 1 本、IO・ネットワーク・メモリの PSI は 1 コンテナにつき 2 本
+  （read と write、recv と send、some と full）のデータセットを作る。1 本目が実線、2 本目が破線である。
+- メモリは、swap を含まない値（`percentage`）と swap 込みの値（`withSwap`）の 2 組の
+  データセットを作り、クライアントで切り替える（§チャート）。
 
 取得に失敗したときは、チャートの代わりに「取得中...」という文言を出す。
 ⚠ 失敗と取得中を区別しておらず、失敗の理由も画面には出ない。
@@ -85,9 +92,9 @@ Chart.js のデータセットに変換する。
   取得・整形・JSX の構築までをまとめて cache する。
 - 寿命は `cacheLife({ revalidate: 10, expire: 60, stale: 10 })` である。core の収集間隔
   （10 秒）に合わせている。
-- タグは `chart:cpu` / `chart:memory` / `chart:io` / `chart:net`。
+- タグは `chart:cpu` / `chart:memory` / `chart:io` / `chart:net` / `chart:memory-pressure`。
 - 取得関数（`fetchUsages`）は cache を宣言しない（チャート側の cache に含まれる）。
-  4 枚のチャートが共有する取得は無く、`containers` というタグも無い。
+  5 枚のチャートが共有する取得は無く、`containers` というタグも無い。
 
 🔒 **不変条件**: cache される関数の中で、リクエストごとに変わる API（`cookies()`、`headers()`、
 `searchParams` の await など）を呼ばない。
@@ -115,6 +122,17 @@ Chart.js のデータセットに変換する。
 - Chart.js 標準の凡例とタイトルは使わない。タイトルは HTML の `<h3>` で出し、
   その下に自前の凡例を置く。
 - 時刻はブラウザのタイムゾーンで表示される（core が返すのはエポックからのミリ秒）。
+- タイトルの横に、表示を切り替える操作を置ける（`titleAddon`）。
+
+### メモリの切り替え
+
+**Memory チャートは、swap を含まない値（RAM）と swap 込みの値（RAM+swap）を切り替えて描く**
+（`next/src/components/MemoryChartView.tsx`、Client Component）。
+
+- 両方の系列は 1 回の取得で受け取っている（§データ取得）。**切り替えで core に取り直さない。**
+- 既定は RAM である。**選んだ表示は保存しない**（リロードで RAM に戻る。フィルタと同じ扱い）。
+- タイトルは、RAM では `Memory usage (%)`、RAM+swap では `Memory usage incl. swap (%)` である。
+- core が swap 込みの値を返さない場合は、切り替えを出さない（§データ取得）。
 
 ⚠ データセットが変わるたびに Chart.js のインスタンスを作り直している。
 フィルタの切り替えと色の変更（§色）は作り直さず、`update('none')` で反映する。
@@ -163,7 +181,7 @@ clear();                  // 全表示に戻す
 
 ## 色
 
-**色は、画面全体で 1 つのコンテナ名の一覧から決める。** 一覧は 4 枚のチャートが持つ名前の
+**色は、画面全体で 1 つのコンテナ名の一覧から決める。** 一覧は 5 枚のチャートが持つ名前の
 **和集合**で、これを**アルファベット順**（コードポイント順。§データ取得と同じ比較）に並べ、
 その位置に Tableau 10 の配色を順に割り当てる（`next/src/lib/colors.ts`）。
 core が返す順序には依存しない。
@@ -173,7 +191,7 @@ core が返す順序には依存しない。
 - 各チャート（`Chart.tsx`）は、自分が持つコンテナ名を Context に登録する。
   Context は全チャートの登録の和集合から、名前ごとの位置を決める。
   チャートが画面から外れたら、その登録を外す。
-- **同じコンテナは 4 枚のチャートで必ず同じ色になる。** 4 枚は別々に cache された応答を
+- **同じコンテナは 5 枚のチャートで必ず同じ色になる。** 5 枚は別々に cache された応答を
   描くので、コンテナが増減した直後は、チャートによって持っている名前が違いうる。
   チャートごとの一覧で色を決めると画面内で色が食い違うため、和集合で決めている。
 - **線の色と凡例の色は、同じ関数から取る。** `Chart.tsx` が Context から受け取った関数を

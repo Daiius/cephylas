@@ -35,10 +35,34 @@ Unix ソケットにリクエスト文字列を直接書き込む（`call_docker
 10 秒ごとの 1 回の収集（tick）で、次の順に呼ぶ。
 
 1. `GET /containers/json` — 動いているコンテナの一覧。`Names[0]` から先頭の `/` を除いたものを
-   **コンテナ名**として以後の識別子に使う。
+   **コンテナ名**として以後の識別子に使う。`Id`（コンテナ ID）は手順 3 にだけ使う。
 2. コンテナごとに `GET /containers/{name}/stats?stream=false&one-shot=true` — 統計の瞬間値。
+3. 手順 2 の直後に、そのコンテナの **cgroup のファイル**を読む（§cgroup から読む値）。
 
 **送るのは GET だけである。** コンテナを操作する API は呼ばない（[00](./00-product.md) §非目標）。
+
+### cgroup から読む値
+
+**swap の使用量とメモリの PSI（pressure stall information）は、Docker の stats API が返さない**
+（cgroup v2 では、2026-12 時点の最新の API 1.57 にも項目が無い）。そこで、コンテナの cgroup の
+ファイルを core が直接読む（`core/src/cgroup.rs`）。
+
+| ファイル | 値 |
+|---|---|
+| `memory.swap.current` | swap の使用量（バイト） |
+| `memory.pressure` の `some` 行と `full` 行の `total=` | メモリ待ちで止まっていた時間の累計（µs） |
+
+- core のコンテナには、**ホストの cgroup のうち、コンテナの cgroup が並ぶディレクトリだけ**を、
+  **読み取り専用で** `/host/cgroup` にマウントする（[05](./05-deploy.md)）。cgroup v2・systemd の
+  cgroup driver では `/sys/fs/cgroup/system.slice` である。
+- 読むのは `/host/cgroup/docker-<Id>.scope/`（systemd の cgroup driver）、無ければ
+  `/host/cgroup/<Id>/`（cgroupfs の cgroup driver）の**直下のファイルだけ**である。
+  木構造をたどって探さない。**`Id` が 16 進の 64 文字でなければ読まない**（パスの組み立てに使うため）。
+- **読めなければ値が無い（`null`）ものとして扱い、記録は続ける。** マウントが無い、
+  cgroup v1、PSI が無効なカーネル、`Id` を取れなかったコンテナが該当する。
+  swap を含まない値（`percentage`）など、Docker の stats から求める値には影響しない。
+- 読み取りは Docker の stats の直後に行う。経過時間には、ほかの項目と同じく Docker の
+  `read` の時刻の差を使う（§使用率の算出）。読み取りの時刻のずれは誤差として許す。
 
 レスポンスの解釈は簡略化している。ヘッダは読まず、**`{` または `[` で始まる最初の行**を
 JSON の本体として扱う。Docker が返す形に依存した実装であり、チャンク転送などには対応しない。
@@ -115,6 +139,8 @@ tick が 1 回飛んで前回から 20 秒空いた場合も、速度は 20 秒�
 |---|---|---|
 | CPU | `Δtotal_usage / Δsystem_cpu_usage × online_cpus × 100` | % |
 | メモリ | `(usage − inactive file) / limit × 100` | % |
+| メモリ（swap 込み） | `(usage − inactive file + swap) / limit × 100` | % |
+| メモリの PSI（some / full） | `Δtotal（µs） / 経過ミリ秒 / 10` | % |
 | IO read / write | `Δbytes / 経過ミリ秒`（= kB/s） | kB/s |
 | ネットワーク recv / send | `Δbytes / 経過ミリ秒`（= kB/s） | kB/s |
 
@@ -134,6 +160,20 @@ tick が 1 回飛んで前回から 20 秒空いた場合も、速度は 20 秒�
 
   `stats.cache` は見ない（cgroup v2 では返らない）。`limit` が無い、または 0 の場合、
   使用率は `null` である。
+- **swap 込みのメモリ**は、上の使用量に cgroup の `memory.swap.current` を足す
+  （§cgroup から読む値）。**分母は swap を含まない値と同じ `limit` である。** 同じ縦軸で比べられ、
+  100 % を超えたら「メモリの枠を超えて swap に出ている」と読める。swap の値が無ければ `null` である
+  （swap を含まない値で代用しない）。
+- **メモリの PSI** は、cgroup の `memory.pressure` の `total`（止まっていた時間の累計 µs）の
+  **差分を経過時間で割り**、その間に止まっていた時間の割合にする。カーネルが出す
+  `avg10` などの指数移動平均は使わない（CPU と同じく、差分から求める）。
+  - `some` は 1 つでもタスクがメモリ待ちで止まっていた時間、`full` は全タスクが止まっていた時間である。
+  - 累計が前回より小さければ 0 とする（ほかの積算値と同じ）。
+  - 読み取りの時刻のずれで 100 % をわずかに超えうるので、**100 % で頭打ちにする。**
+  - 今回か前回のどちらかの値が無ければ `null` である。
+  - ⚠ **コンテナにメモリの上限が無い場合**（`memory.max` が `max`）、コンテナが止まるのは
+    自分の上限ではなく、**ホスト全体のメモリ不足**（swap からの読み戻しや回収の待ち）による。
+    この値は「ホストのメモリ不足で、どのコンテナが実際に止まったか」の内訳として読む。
 - IO は `blkio_stats.io_service_bytes_recursive` の**全要素を合算する**（全デバイスの合計）。
   `op` が `read` のものを read、`write` のものを write に足し、それ以外の `op`
   （`sync` `total` など）は数えない。`op` の大文字小文字は区別しない
@@ -203,7 +243,8 @@ tick が 1 回飛んで前回から 20 秒空いた場合も、速度は 20 秒�
 ```json
 {"time":"2026-01-01T00:00:10.023034093Z","millis":10000,"stats":{
   "web":{"cpu":{"percentage":0.03,"total":3,"system":19860,"ncpu":2},
-         "memory":{"percentage":3.64,"used":36696064,"available":1007222784},
+         "memory":{"percentage":3.64,"used":36696064,"available":1007222784,
+                   "swap":4096,"percentageWithSwap":3.64,"pressureSome":0.00,"pressureFull":0.00},
          "io":{"readkB":4161,"writekB":48689,"readkBps":0.00,"writekBps":0.35},
          "net":{"recvkB":4,"sendkB":0,"recvkBps":0.07,"sendkBps":0.00}},
   "db":{ ... }}}
@@ -224,6 +265,9 @@ tick が 1 回飛んで前回から 20 秒空いた場合も、速度は 20 秒�
   その時点の全デバイス・全インターフェースの合計にあたる。インターフェースが外されると
   減ることがある（速度はこの値の差ではなく、内訳ごとの差分から求める）。
 - `used` は、ページキャッシュを引いたあとの使用量（バイト）である（§使用率の算出）。
+- `swap` は swap の使用量（バイト）、`percentageWithSwap` は swap 込みの使用率、
+  `pressureSome` / `pressureFull` はメモリの PSI（%）である。cgroup を読めなかった場合は `null` である。
+  **この 4 項目が無い（足す前に書かれた）行も読める。** 読めた行の 4 項目は `null` として復元する。
 - **速度が整数で書かれた行も読める。** 過去のログは速度を整数（切り捨て）で書いている。
   復元は、整数の行と小数の行のどちらも受け付ける（§キャッシュ）。
 
@@ -250,8 +294,10 @@ core 自身はファイルを切り詰めも削除もしない。ローテーシ
 - **1 tick・1 コンテナを 1 つの小さな構造体にまとめる**（`UsagePoint`）。コンテナごとに
   `VecDeque` を 1 本持つ。
 - 持つのは時刻と表示に使う値だけである（CPU / メモリの `percentage`、
-  IO の `readkBps` / `writekBps`、ネットワークの `recvkBps` / `sendkBps`）。
-  値は 6 つとも単精度の小数（`Option<f32>`）で持つ。1 点の大きさは 56 バイトである。
+  IO の `readkBps` / `writekBps`、ネットワークの `recvkBps` / `sendkBps`、
+  メモリの `percentageWithSwap` / `pressureSome` / `pressureFull`）。
+  値は 9 つとも単精度の小数（`Option<f32>`）で持つ。1 点の大きさは 80 バイトである
+  （24 時間分で 1 コンテナあたり約 0.7MB、13 コンテナで約 9MB）。
 - **時刻は文字列ではなく、エポックからのミリ秒（整数）で持つ。** 文字列のまま種別ごとに
   持つと 24 時間分で 1 コンテナあたり数 MB になり、メモリの上限
   （[01](./01-architecture.md) §設計方針）に収まらなくなる。ISO 8601 との変換は
@@ -297,8 +343,8 @@ API は 1 系列を**最大 512 点**（`DownsampleOption` の既定値）に間
 - **先頭と末尾の点は必ず残す。**
 - 横軸は**系列の先頭の点からの経過秒**である。日付をまたいでも単調に増える。
 - 縦軸は系列の値で、欠損（`null`）は 0 として扱う。
-- **系列ごとに独立して選ぶ。** 同じコンテナでも、cpu / memory / read / write / recv / send の
-  どれを基準にするかで残る点が変わる。
+- **系列ごとに独立して選ぶ。** 同じコンテナでも、cpu / memory / withSwap / read / write /
+  recv / send / some / full のどれを基準にするかで残る点が変わる。
 - 間引きは、点が無かった区間（途切れ）を見ない。`/usages/{kind}` は、間引いたあとで
   途切れの位置に目印の点を足す（§REST API（現行）の途切れの目印）。目印は 512 点の外に数える。
 
@@ -315,9 +361,13 @@ API は 2 系統ある。**全コンテナ分を 1 回で返す API**（`/usages
 | パス | 系列名 | 値の単位 |
 |---|---|---|
 | `/usages/cpu` | `percentage` | % |
-| `/usages/memory` | `percentage` | % |
+| `/usages/memory` | `percentage` / `withSwap` | % |
 | `/usages/io` | `read` / `write` | kB/s |
 | `/usages/net` | `recv` / `send` | kB/s |
+| `/usages/memory-pressure` | `some` / `full` | % |
+
+`/usages/memory` の `percentage` は swap を含まない使用率、`withSwap` は swap 込みの使用率である。
+`/usages/memory-pressure` はメモリの PSI である（§使用率の算出）。
 
 レスポンスは 1 つのオブジェクトで、**コンテナ名 → 系列名 → 系列**の入れ子である。
 
@@ -346,7 +396,7 @@ API は 2 系統ある。**全コンテナ分を 1 回で返す API**（`/usages
 - キャッシュが空なら `{}` を返す。
 - 1 つの値や名前で本文全体が壊れないようにしている。有限でない値（NaN、無限大）は
   `null` として出す。コンテナ名のキーは JSON の文字列としてエスケープする。
-- `cpu` / `memory` / `io` / `net` 以外の種別は 404 である。
+- `cpu` / `memory` / `io` / `net` / `memory-pressure` 以外の種別は 404 である。
 - 時刻を整数の配列にまとめているのは転送量のためである。コンテナ別の API は点ごとに
   時刻の文字列とキー名を繰り返しており、それが本文の半分以上を占める。
 - 本文は read ロックを取っている間に、全コンテナ分を 1 つの文字列へ直接書き出す。
