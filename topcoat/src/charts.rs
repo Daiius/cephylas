@@ -67,6 +67,8 @@ pub struct Dataset {
     /// コンテナの系列ならそのコンテナ名（フィルタと色の対応付けに使う）。ホスト全体の系列は無い。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub container: Option<String>,
+    /// 時刻（ミリ秒）。HTML には `dt`（秒の差分）として書き出す（`serialize_time_deltas`）。
+    #[serde(rename = "dt", serialize_with = "serialize_time_deltas")]
     pub t: Vec<i64>,
     pub v: Vec<Option<f64>>,
     pub line: Line,
@@ -80,6 +82,23 @@ pub struct Dataset {
     /// 線の太さ。無ければ既定の 2。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub border_width: Option<u8>,
+}
+
+/// 時刻を「先頭は秒の値、2 つ目からは前の点からの秒数」の並びで書き出す（prd/06 §サーバとクライアントの分担）。
+///
+/// 13 桁のミリ秒を点ごとに書くと、時刻だけでページの 7 割を占める。秒に丸めてから差を取るので、
+/// 元に戻した値は `round(t / 1000) * 1000` に一致し、誤差は溜まらない。ブラウザ側（assets/app.js の
+/// `decodeTimes`）が足し上げて戻す。
+fn serialize_time_deltas<S: serde::Serializer>(t: &[i64], s: S) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeSeq;
+    let mut seq = s.serialize_seq(Some(t.len()))?;
+    let mut prev = 0;
+    for &ms in t {
+        let sec = (ms as f64 / 1000.0).round() as i64;
+        seq.serialize_element(&(sec - prev))?;
+        prev = sec;
+    }
+    seq.end()
 }
 
 impl Dataset {
@@ -688,5 +707,21 @@ mod tests {
             ]
         );
         assert_eq!(spec.fixed_legend().count(), 5);
+    }
+
+    #[test]
+    fn times_are_written_as_second_deltas() {
+        let d = Dataset::host(
+            "cpu",
+            &series(
+                &[1_796_655_610_007, 1_796_655_670_005, 1_796_655_780_499],
+                &[None; 3],
+            ),
+            Line::Solid,
+            "#000000",
+        );
+        let json = serde_json::to_value(&d).unwrap();
+        assert_eq!(json["dt"], serde_json::json!([1_796_655_610, 60, 110]));
+        assert!(json.get("t").is_none());
     }
 }

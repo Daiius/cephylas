@@ -70,7 +70,20 @@
     return { pending: null, lastDouble: state.lastDouble };
   }
 
+  /**
+   * サーバが書いた `dt`（先頭は秒の値、2 つ目からは前の点からの秒数）を、ミリ秒の時刻の並びに戻す。
+   * 書き出し側は topcoat/src/charts.rs の `serialize_time_deltas`。
+   */
+  function decodeTimes(dt) {
+    var sec = 0;
+    return dt.map(function (d) {
+      sec += d;
+      return sec * 1000;
+    });
+  }
+
   globalThis.CephylasLegend = {
+    decodeTimes: decodeTimes,
     DOUBLE_CLICK_THRESHOLD_MS: DOUBLE_CLICK_THRESHOLD_MS,
     initialLegendClickState: initialLegendClickState,
     reduceLegendClick: reduceLegendClick,
@@ -90,7 +103,7 @@
 
   function toChartDatasets(datasets) {
     return datasets.map(function (d) {
-      var data = d.t.map(function (x, i) {
+      var data = decodeTimes(d.dt).map(function (x, i) {
         return { x: x, y: d.v[i] };
       });
       return {
