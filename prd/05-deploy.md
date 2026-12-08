@@ -67,12 +67,13 @@ dev だけに要る設定は `compose.dev.yml` に置く。本番は `compose.de
 
 | 要素 | 置き場所 |
 |---|---|
-| web | Vercel（`https://<frontend-domain>`） |
+| web | 作者の VPS 上のコンテナ（Topcoat 版）。Cloudflare Tunnel と Access の後ろ（`https://<frontend-domain>`） |
 | core | 作者の VPS 上のコンテナ |
 | nginx | 同じ VPS 上のコンテナ。`https://<api-domain>/cephylas/*` を core へ中継する |
 
-web を Topcoat 版に移して VPS に置き、Vercel と API の公開経路をやめる計画がある（[06](./06-web-topcoat.md)）。
-本節は移行前の現状である。
+**web は 2026-12-09 に Topcoat 版へ移した**（[06](./06-web-topcoat.md) §移行の手順の段 1〜3。入口の形は同 §入口の形）。
+`topcoat/` を変えた `main` への push で `build-push-topcoat.yml` がイメージを作り、VPS の入れ替えの仕組みが
+`latest` を追いかける（core と同じ形）。以下の Vercel と API の公開経路の記述は、段 4 で片付けるまで残る旧来の形である。
 
 - **web は `main` への push で Vercel が自動でデプロイする。** Vercel 側に設定する環境変数は
   次のとおりである（値はここに書かない）。

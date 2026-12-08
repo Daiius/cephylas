@@ -45,22 +45,24 @@ Docker Engine API を Unix ソケット越しに自前の HTTP で叩き、REST 
 
 ## アーキ概観
 
-**ブラウザが話す相手は Next.js だけ**である。core の API を叩くのは Next.js のサーバ側だけで、
-ブラウザは core に直接アクセスしない。
+**ブラウザが話す相手は web（Topcoat 版）だけ**である。core の API を叩くのは web のサーバだけで、
+ブラウザは core に直接アクセスしない（2026-12-09 に Next.js 版から移した。[06](./06-web-topcoat.md)）。
 
 ```
 [Docker Engine] ◄── unix socket ── [core (Rust) on VPS] ── append ──► [log/log_daily]
                                         │  メモリ上に 24 時間分をキャッシュ
-                                        │  REST :7878
+                                        │  REST :7878（compose の中）
                                         ▲
-                     [nginx on VPS]  https://<api-domain>/cephylas/*
+                     [web (Topcoat) on VPS]  127.0.0.1 にだけ公開
                                         ▲
-                                        │  Server Component から fetch（ブラウザは踏まない）
-                     [Next.js on Vercel]  https://<frontend-domain>
+                                        │  Cloudflare Tunnel
+                     [Cloudflare Access]  https://<frontend-domain>
                                         ▲
                                         │  HTTPS
                                     [Browser]
 ```
+
+⚠ 段 4（[06](./06-web-topcoat.md) §移行の手順）までは、core の API が nginx 経由（`https://<api-domain>/cephylas/*`）でも公開されたままである。
 
 pnpm workspace は `next/` の 1 パッケージだけを含む。`core/` は workspace の外にある
 Rust プロジェクトである。詳細は [01-architecture.md](./01-architecture.md)。

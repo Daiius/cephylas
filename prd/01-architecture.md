@@ -7,7 +7,7 @@
 | 要素 | 置き場所 | 役割 |
 |---|---|---|
 | **core** | VPS 上のコンテナ | 統計の収集、ログへの追記、メモリ上のキャッシュ、REST API（`:7878`） |
-| **web** | Vercel | Next.js。Server Component から core の API を叩き、Chart.js で描画する |
+| **web** | VPS 上のコンテナ（Cloudflare Tunnel と Access の後ろ） | Topcoat 版（[06](./06-web-topcoat.md)）。core の API を compose の中で叩き、Chart.js で描画する。Next.js 版（`next/`）は段 4 で消すまで残る |
 | **nginx** | VPS 上のコンテナ | `https://<api-domain>/cephylas/*` を core へ中継する |
 
 core は 1 プロセスの中で 2 本のスレッドを動かす。**logger** が 10 秒ごとに統計を集め、
