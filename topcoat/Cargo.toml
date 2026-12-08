@@ -10,12 +10,15 @@ publish = false
 # 既定 feature（font / icon / metadata / cookie / session / runtime など）は使わず、要るものだけ選ぶ。
 # - router + view + serve: ページを返すだけ。ブラウザ側の操作は assets/app.js が受け持つ（topcoat の runtime は使わない）。
 # - asset: CSS / JS / アイコンと、同梱する Chart.js などを配る（`topcoat asset bundle` が実行ファイルの隣に書き出す）。
-topcoat = { version = "=0.12.1", default-features = false, features = ["router", "view", "serve", "asset"] }
+# - compression: 応答を gzip / brotli で圧縮する。`/` だけは作り直すときに 1 度だけ圧縮して使い回す（src/app.rs）。
+topcoat = { version = "=0.12.1", default-features = false, features = ["router", "view", "serve", "asset", "compression"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time", "io-util", "sync"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # `/` の HTML を使い回す（src/page_cache.rs）。topcoat がすでに依存しているもの（新しい crate は増えない）。
 bytes = "1"
+# `/` を作り直すときに 1 度だけ圧縮する。topcoat の compression が使うものと同じ（新しい crate は増えない）。
+brotli = { version = "9", default-features = false, features = ["std"] }
 
 [profile.release]
 codegen-units = 1
