@@ -135,6 +135,8 @@ core の URL はブラウザに渡さない。
 
 - **web のイメージは、core と同じく `main` への push で作る。** web を変えた push だけで作り、
   `latest` を「`main` で web を最後に変えたコミット」のイメージに向ける（core の形は [05](./05-deploy.md) §本番の形）。
+  - `.github/workflows/build-push-topcoat.yml` が `topcoat/Dockerfile` から `ghcr.io/daiius/cephylas-topcoat` を作る。
+    動くのは `topcoat/` かこの workflow を変えた push だけで、作りは core の workflow と同じである。
   VPS で `latest` を追いかける仕組みへの登録は、リポジトリの外で行う。
 - イメージは `GIT_COMMIT` を持つ（core と同じ）。
 - web のコンテナにはメモリの制限を掛ける。上限の値は、本番に置く段で計測して決める。
