@@ -73,7 +73,9 @@ Host の 3 枚と Containers の 5 枚のチャート、凡例兼フィルタ、
     `<head>` の中身はレイアウト（`/about`）と同じ部品を使う。
   - 使い回すのは、圧縮していない HTML と、brotli で圧縮した HTML の 2 つ。圧縮は作り直すときに 1 度だけ行う
     （1 回ごとに圧縮すると約 4 ms かかる）。brotli を受け付けない相手には圧縮せずに返す。
-    Topcoat の `compression` feature は使わない（依存の crate が 19 増え、1 回ごとに圧縮する）。
+    Topcoat の `compression` feature は既定では使わない（依存の crate が 19 増え、1 回ごとに圧縮する）。
+    Cloudflare を通さずに配るときのために、`topcoat/Cargo.toml` の feature `compression`（Docker では
+    `--build-arg CARGO_FEATURES=compression`）で有効にできるようにしてある。
     JS・CSS は圧縮せずに返すが、`immutable` なので Cloudflare には 1 度届けば足りる。
   - `/` は `Cache-Control: private, no-store` で返す。ブラウザにも Cloudflare にも持たせない（Access の後ろの中身を端に置かない）。
     JS・CSS・アイコンは、名前に中身のハッシュが入り、Topcoat が `immutable` で返す。
