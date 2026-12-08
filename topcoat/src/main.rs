@@ -7,6 +7,7 @@
 mod app;
 mod charts;
 mod core_client;
+mod page_cache;
 mod usages;
 
 use topcoat::asset::AssetBundle;

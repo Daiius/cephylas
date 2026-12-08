@@ -26,7 +26,7 @@ WORKDIR /app
 ARG GIT_COMMIT=unknown
 ENV GIT_COMMIT=$GIT_COMMIT
 # glibc の malloc の領域（arena）の数を絞る。既定はスレッドごとに増え、同時に開かれると確保した分を持ち続ける。
-# 24 時間ぶんの実データで 20 並列 200 回開いたとき、最大の RSS が約 91 MB → 約 42 MB になった（prd/06 §配置）。
+# `/` の使い回し（src/page_cache.rs）を入れる前は、20 並列で約 91 MB → 約 42 MB だった。今は念のため（prd/06 §配置）。
 ENV MALLOC_ARENA_MAX=2
 COPY --from=build /out/ /app/
 EXPOSE 3000

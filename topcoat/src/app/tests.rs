@@ -1,6 +1,6 @@
 //! ルータ全体を通すテスト。core は 127.0.0.1:0 に立てた偽物で、経路ごとに決まった応答を返す。
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -95,6 +95,15 @@ fn healthy_core() -> HashMap<&'static str, (u16, String)> {
 
 /// 経路ごとの応答を返し続ける偽の core を立て、その場所を返す。
 async fn fake_core(routes: HashMap<&'static str, (u16, String)>) -> CoreClient {
+    fake_core_counted(routes).await.0
+}
+
+/// 偽の core と、そこに届いたリクエストの数。
+async fn fake_core_counted(
+    routes: HashMap<&'static str, (u16, String)>,
+) -> (CoreClient, Arc<std::sync::atomic::AtomicUsize>) {
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = count.clone();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -103,6 +112,7 @@ async fn fake_core(routes: HashMap<&'static str, (u16, String)>) -> CoreClient {
                 return;
             };
             let routes = routes.clone();
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             tokio::spawn(async move {
                 let mut buf = vec![0u8; 4096];
                 let n = socket.read(&mut buf).await.unwrap_or(0);
@@ -117,7 +127,7 @@ async fn fake_core(routes: HashMap<&'static str, (u16, String)>) -> CoreClient {
             });
         }
     });
-    CoreClient::parse(&format!("http://{addr}")).unwrap()
+    (CoreClient::parse(&format!("http://{addr}")).unwrap(), count)
 }
 
 async fn get(router: &Router, path: &str) -> (StatusCode, String) {
@@ -238,4 +248,61 @@ async fn about_and_healthz() {
         get(&router, "/healthz").await,
         (StatusCode::OK, "ok".to_string())
     );
+}
+
+#[tokio::test]
+async fn home_is_reused_for_ten_seconds() {
+    use std::sync::atomic::Ordering;
+
+    use crate::page_cache::{PAGE_TTL, PageCache, test_clock};
+
+    let (core, requests) = fake_core_counted(healthy_core()).await;
+    let (clock, offset_ms) = test_clock();
+    let router = Arc::new(router_with_cache(
+        core,
+        test_assets(),
+        Arc::new(PageCache::with_clock(PAGE_TTL, clock)),
+    ));
+
+    // 同時に 20 本来ても、core に届くのは 1 回分（8 本）だけで、全員が同じページを受け取る
+    let tasks: Vec<_> = (0..20)
+        .map(|_| {
+            let router = router.clone();
+            tokio::spawn(async move { get(&router, "/").await })
+        })
+        .collect();
+    let mut pages = Vec::new();
+    for task in tasks {
+        let (status, html) = task.await.unwrap();
+        assert_eq!(status, StatusCode::OK);
+        pages.push(html);
+    }
+    assert!(pages.windows(2).all(|w| w[0] == w[1]));
+    assert_eq!(requests.load(Ordering::SeqCst), 8);
+
+    // 10 秒未満は使い回し、10 秒を過ぎたら取り直す
+    offset_ms.store(9_999, Ordering::SeqCst);
+    get(&router, "/").await;
+    assert_eq!(requests.load(Ordering::SeqCst), 8);
+    offset_ms.store(10_000, Ordering::SeqCst);
+    let (_, html) = get(&router, "/").await;
+    assert_eq!(requests.load(Ordering::SeqCst), 16);
+    assert!(html.starts_with("<!DOCTYPE html>"));
+}
+
+#[tokio::test]
+async fn home_is_html_with_the_shared_head() {
+    let router = router(fake_core(healthy_core()).await, test_assets());
+    let request = Request::builder().uri("/").body(Body::empty()).unwrap();
+    let response = router.handle(request).await;
+    assert_eq!(
+        response.headers()["content-type"],
+        "text/html; charset=utf-8"
+    );
+    let (_, html) = get(&router, "/").await;
+    assert!(html.contains("<title>Cephylas</title>"));
+    assert!(html.contains("https://assets.test/app.css"));
+    // /about もレイアウトから同じ head を持つ
+    let (_, about_html) = get(&router, "/about").await;
+    assert!(about_html.contains("<title>Cephylas</title>"));
 }

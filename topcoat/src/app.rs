@@ -1,21 +1,25 @@
 //! 画面とルートの配線（prd/06-web-topcoat.md §画面）。
 //!
 //! - `/`: core から 8 本を並行に取得し、チャートごとの描画の指定を HTML に埋め込んで返す。
-//!   ブラウザ側（assets/app.js）が Chart.js で描く。応答はキャッシュしない。
+//!   ブラウザ側（assets/app.js）が Chart.js で描く。作った HTML は丸ごと 10 秒使い回す（src/page_cache.rs）。
 //! - `/about`: アプリの紹介。
 //! - `/healthz`: 疎通の確認用。core には触らない。
 
+use std::sync::Arc;
+
+use bytes::Bytes;
 use topcoat::{
     Result,
     asset::{Asset, AssetConfig, RouterBuilderAssetExt, asset},
     context::{Cx, context},
-    router::{Router, Slot, layout, page, route},
-    view::{View, component, view},
+    router::{Router, Slot, content::Html, layout, page, route},
+    view::{View, ViewExt, component, view},
 };
 
 use crate::{
     charts::{self, ChartResult, ChartSpec, Line},
     core_client::CoreClient,
+    page_cache::{PAGE_TTL, PageCache},
     usages::{
         Cpu, HostCpu, HostMemory, HostPressure, Io, Memory, MemoryPressure, Net, PerContainer,
     },
@@ -44,15 +48,35 @@ pub(crate) const CHART_ADAPTER_JS: Asset = asset!(
 );
 
 pub fn router(core: CoreClient, assets: AssetConfig) -> Router {
+    router_with_cache(core, assets, Arc::new(PageCache::new(PAGE_TTL)))
+}
+
+pub fn router_with_cache(core: CoreClient, assets: AssetConfig, cache: Arc<PageCache>) -> Router {
     Router::builder()
-        // core の場所はアプリ全体で 1 つ。ハンドラは `context::<CoreClient>(cx)` で読む。
+        // core の場所と `/` のキャッシュはアプリ全体で 1 つ。ハンドラは `context::<T>(cx)` で読む。
         .with(core)
+        .with(cache)
         .assets(assets)
+        // `/` は HTML を丸ごと使い回すため、ページではなく route で返す（外枠も自分で書く）。
+        // レイアウトは /about にだけ効く。
         .layout(root_layout)
-        .page(home)
+        .route(home)
         .page(about)
         .route(healthz)
         .build()
+}
+
+/// `<head>` の中身。`/`（route）と、レイアウト（/about）で共通。
+#[component]
+async fn head_tags(cx: &Cx) -> Result<impl View> {
+    Ok(view! {
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>"Cephylas"</title>
+        <meta name="description" content="Cephylas docker container log viewer">
+        <link rel="icon" href=(ICON)>
+        <link rel="stylesheet" href=(APP_CSS)>
+    })
 }
 
 #[layout("/")]
@@ -61,12 +85,7 @@ async fn root_layout(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
         <!DOCTYPE html>
         <html lang="en">
             <head>
-                <meta charset="utf-8">
-                <meta name="viewport" content="width=device-width, initial-scale=1">
-                <title>"Cephylas"</title>
-                <meta name="description" content="Cephylas docker container log viewer">
-                <link rel="icon" href=(ICON)>
-                <link rel="stylesheet" href=(APP_CSS)>
+                head_tags()
             </head>
             <body>
                 (slot)
@@ -75,8 +94,15 @@ async fn root_layout(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
     })
 }
 
-#[page("/")]
-async fn home(cx: &Cx) -> Result<impl View> {
+#[route(GET "/")]
+async fn home(cx: &Cx) -> Result<Html<Bytes>> {
+    let cache = context::<Arc<PageCache>>(cx).clone();
+    let html = cache.get_or_build(|| render_home(cx)).await?;
+    Ok(Html(html))
+}
+
+/// `/` の HTML を作る。core からの取得の失敗はページの中の文言になり、`Err` にはならない。
+async fn render_home(cx: &Cx) -> Result<Bytes> {
     let core = context::<CoreClient>(cx).clone();
 
     // 8 本を並行に取る。1 本の失敗は、そのチャートだけに効く。
@@ -139,7 +165,13 @@ async fn home(cx: &Cx) -> Result<impl View> {
         ("Net speeds (kBps)", net),
     ];
 
-    Ok(view! {
+    let page = view! {
+        <!DOCTYPE html>
+        <html lang="en">
+            <head>
+                head_tags()
+            </head>
+            <body>
         header()
         <main>
             // 先にホスト全体を見て、そのあとコンテナごとの内訳を見る
@@ -161,7 +193,10 @@ async fn home(cx: &Cx) -> Result<impl View> {
         <script src=(CHART_JS)></script>
         <script src=(CHART_ADAPTER_JS)></script>
         <script src=(APP_JS)></script>
-    })
+            </body>
+        </html>
+    };
+    Ok(Bytes::from(page.single().await?.render(cx)))
 }
 
 #[component]
