@@ -306,3 +306,40 @@ async fn home_is_html_with_the_shared_head() {
     let (_, about_html) = get(&router, "/about").await;
     assert!(about_html.contains("<title>Cephylas</title>"));
 }
+
+#[tokio::test]
+async fn home_is_sent_precompressed_to_brotli_clients() {
+    use std::io::Read;
+
+    let router = router(fake_core(healthy_core()).await, test_assets());
+    let (_, plain) = get(&router, "/").await;
+
+    let request = Request::builder()
+        .uri("/")
+        .header("accept-encoding", "gzip, deflate, br")
+        .body(Body::empty())
+        .unwrap();
+    let response = router.handle(request).await;
+    assert_eq!(response.headers()["content-encoding"], "br");
+    assert_eq!(response.headers()["vary"], "accept-encoding");
+    assert_eq!(response.headers()["cache-control"], "private, no-store");
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let mut decoded = String::new();
+    brotli::Decompressor::new(&body[..], 4096)
+        .read_to_string(&mut decoded)
+        .unwrap();
+    assert_eq!(decoded, plain);
+}
+
+#[test]
+fn brotli_is_accepted_unless_refused() {
+    use topcoat::router::HeaderValue;
+    let accepts = |v: &'static str| accepts_br([&HeaderValue::from_static(v)]);
+    assert!(accepts("gzip, deflate, br"));
+    assert!(accepts("BR;q=0.5"));
+    assert!(accepts("gzip, br, zstd"));
+    assert!(!accepts("gzip, deflate"));
+    assert!(!accepts("br;q=0"));
+    assert!(!accepts("brotli"));
+    assert!(!accepts_br([]));
+}

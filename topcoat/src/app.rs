@@ -2,6 +2,7 @@
 //!
 //! - `/`: core から 8 本を並行に取得し、チャートごとの描画の指定を HTML に埋め込んで返す。
 //!   ブラウザ側（assets/app.js）が Chart.js で描く。作った HTML は丸ごと 10 秒使い回す（src/page_cache.rs）。
+//!   使い回すのは、圧縮していない HTML と brotli で圧縮した HTML の 2 つ。圧縮は作り直すときの 1 回だけ。
 //! - `/about`: アプリの紹介。
 //! - `/healthz`: 疎通の確認用。core には触らない。
 
@@ -12,7 +13,14 @@ use topcoat::{
     Result,
     asset::{Asset, AssetConfig, RouterBuilderAssetExt, asset},
     context::{Cx, context},
-    router::{Router, Slot, content::Html, layout, page, route},
+    router::{
+        Router, Slot,
+        content::Html,
+        header::{ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_ENCODING, VARY},
+        layout, page, request,
+        response::{IntoResponse, Response},
+        route,
+    },
     view::{View, ViewExt, component, view},
 };
 
@@ -51,7 +59,19 @@ pub fn router(core: CoreClient, assets: AssetConfig) -> Router {
     router_with_cache(core, assets, Arc::new(PageCache::new(PAGE_TTL)))
 }
 
-pub fn router_with_cache(core: CoreClient, assets: AssetConfig, cache: Arc<PageCache>) -> Router {
+/// 使い回す `/` の中身。
+#[derive(Clone)]
+pub struct HomePage {
+    html: Bytes,
+    /// `html` を brotli で圧縮したもの。
+    br: Bytes,
+}
+
+pub fn router_with_cache(
+    core: CoreClient,
+    assets: AssetConfig,
+    cache: Arc<PageCache<HomePage>>,
+) -> Router {
     Router::builder()
         // core の場所と `/` のキャッシュはアプリ全体で 1 つ。ハンドラは `context::<T>(cx)` で読む。
         .with(core)
@@ -95,10 +115,61 @@ async fn root_layout(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
 }
 
 #[route(GET "/")]
-async fn home(cx: &Cx) -> Result<Html<Bytes>> {
-    let cache = context::<Arc<PageCache>>(cx).clone();
-    let html = cache.get_or_build(|| render_home(cx)).await?;
-    Ok(Html(html))
+async fn home(cx: &Cx) -> Result<Response> {
+    let cache = context::<Arc<PageCache<HomePage>>>(cx).clone();
+    let page = cache
+        .get_or_build(|| async {
+            let html = render_home(cx).await?;
+            let br = compress_br(&html)?;
+            Ok::<_, topcoat::Error>(HomePage { html, br })
+        })
+        .await?;
+    // ブラウザにも Cloudflare にも持たせない（10 秒の使い回しはこちらで行う。Access の後ろの中身を端に置かない）
+    let no_store = (CACHE_CONTROL, "private, no-store");
+    if accepts_br(request::headers(cx).get_all(ACCEPT_ENCODING)) {
+        (
+            [
+                no_store,
+                (CONTENT_ENCODING, "br"),
+                (VARY, "accept-encoding"),
+            ],
+            Html(page.br),
+        )
+            .into_response(cx)
+    } else {
+        // brotli を受け付けない相手には圧縮せずに返す（本番では Cloudflare が受け取って、ブラウザ向けに圧縮し直す）
+        ([no_store, (VARY, "accept-encoding")], Html(page.html)).into_response(cx)
+    }
+}
+
+/// `Accept-Encoding` が brotli を受け付けるか（`br;q=0` は受け付けない）。
+fn accepts_br<'a>(values: impl IntoIterator<Item = &'a topcoat::router::HeaderValue>) -> bool {
+    values
+        .into_iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|item| {
+            let mut parts = item.split(';').map(str::trim);
+            let coding = parts.next().unwrap_or("");
+            let refused = parts.any(|p| {
+                p.strip_prefix("q=")
+                    .and_then(|q| q.parse::<f32>().ok())
+                    .is_some_and(|q| q == 0.0)
+            });
+            coding.eq_ignore_ascii_case("br") && !refused
+        })
+}
+
+/// brotli で圧縮する。品質は 5（router の Balanced と同じくらい。1 MB ほどで数 ms）。
+fn compress_br(html: &[u8]) -> std::io::Result<Bytes> {
+    use std::io::Write;
+    let mut out = Vec::with_capacity(html.len() / 8);
+    {
+        let mut w = brotli::CompressorWriter::new(&mut out, 4096, 5, 22);
+        w.write_all(html)?;
+        w.flush()?;
+    }
+    Ok(Bytes::from(out))
 }
 
 /// `/` の HTML を作る。core からの取得の失敗はページの中の文言になり、`Err` にはならない。

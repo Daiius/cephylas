@@ -74,3 +74,9 @@ test('settling a toggle keeps the last double', () => {
   assert.equal(settled.pending, null);
   assert.deepEqual(plain(settled.lastDouble), { name: 'web', at: 100 });
 });
+
+test('decodeTimes: 秒の差分をミリ秒の時刻に戻す', () => {
+  const { decodeTimes } = context.CephylasLegend;
+  assert.deepEqual(plain(decodeTimes([1796655610, 60, 110])), [1796655610000, 1796655670000, 1796655780000]);
+  assert.deepEqual(plain(decodeTimes([])), []);
+});

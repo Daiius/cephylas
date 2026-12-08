@@ -71,6 +71,14 @@ Host の 3 枚と Containers の 5 枚のチャート、凡例兼フィルタ、
   - core からの取得の失敗（「取得できませんでした」の表示）も 10 秒使い回す。core が止まっている間、毎回 5 秒の期限まで待たせないため。
   - HTML のバイト列をそのまま返すため、`/` はページ（`#[page]`）ではなく route で返し、外枠も自分で書く。
     `<head>` の中身はレイアウト（`/about`）と同じ部品を使う。
+  - 使い回すのは、圧縮していない HTML と、brotli で圧縮した HTML の 2 つ。圧縮は作り直すときに 1 度だけ行う
+    （1 回ごとに圧縮すると約 4 ms かかる）。brotli を受け付けない相手には圧縮せずに返す。
+    Topcoat の `compression` feature は既定では使わない（依存の crate が 19 増え、1 回ごとに圧縮する）。
+    Cloudflare を通さずに配るときのために、`topcoat/Cargo.toml` の feature `compression`（Docker では
+    `--build-arg CARGO_FEATURES=compression`）で有効にできるようにしてある。
+    JS・CSS は圧縮せずに返すが、`immutable` なので Cloudflare には 1 度届けば足りる。
+  - `/` は `Cache-Control: private, no-store` で返す。ブラウザにも Cloudflare にも持たせない（Access の後ろの中身を端に置かない）。
+    JS・CSS・アイコンは、名前に中身のハッシュが入り、Topcoat が `immutable` で返す。
 - core の URL は環境変数 `API_URL` から読む。**未設定なら `http://cephylas:7878`（compose の core のサービス名）を使う。**
   web は core と同じ compose のネットワークにいるコンテナなので、本番でも dev でもこの名前で届く。
   web をホストで直接 `cargo run` するときは、`API_URL` を設定する。
@@ -108,6 +116,9 @@ Host の 3 枚と Containers の 5 枚のチャート、凡例兼フィルタ、
   - 版は `next/` と同じ（chart.js 4.5.1・luxon 3.5.0・chartjs-adapter-luxon 1.3.1）で、中身も pnpm が入れたものと同じである。
 - **データは、チャートごとに描画の指定を JSON にして、要素の `data-chart` 属性に埋め込む。**
   属性の値としてエスケープされるので、コンテナ名に引用符や `<` が入っても HTML を壊さない。
+  - 時刻は `dt` として、「先頭は秒の値、2 つ目からは前の点からの秒数」の並びで書く（`app.js` の `decodeTimes` が戻す）。
+    13 桁のミリ秒を点ごとに書くと、時刻だけでページの 7 割を占めるため。秒に丸めてから差を取るので誤差は溜まらない。
+  - 系列の間で時刻の配列を共有する形にはしない。core が系列ごとに LTTB で点を選ぶので、時刻の並びは系列ごとに違う。
 - **ブラウザ側のスクリプト（`topcoat/assets/app.js`）はビルドの工程を持たない JavaScript で書く。**
   web のビルドに Node.js を要らない形にする。凡例のクリックの判定は DOM に触らない関数にして、
   CI で node から読み込んで確かめる（`topcoat/tests/legend-click.test.mjs`。テストにだけ node を使う）。
@@ -127,8 +138,9 @@ core の URL はブラウザに渡さない。
   VPS で `latest` を追いかける仕組みへの登録は、リポジトリの外で行う。
 - イメージは `GIT_COMMIT` を持つ（core と同じ）。
 - web のコンテナにはメモリの制限を掛ける。上限の値は、本番に置く段で計測して決める。
-  計測（release ビルド、本番の 24 時間ぶんのログから作った core の応答。ページは約 1.4 MB、gzip で約 117 KB）では、
-  起動直後が約 5 MB、20 並列で 200 回開いたあとの最大が約 11 MB だった。1 回の表示の CPU 時間は約 6 ms（開発機）。
+  計測（release ビルド、本番の 24 時間ぶんのログから作った core の応答）では、ページは約 0.7 MB（brotli で約 50 KB）、
+  起動直後が約 5 MB、20 並列で 200 回開いたあとの最大が約 12 MB だった。CPU 時間（開発機）は、作り直すときが 10〜20 ms、
+  使い回すときが 1 回あたり約 0.4 ms である。
   - 10 秒の使い回しが無いと、20 並列のときに同じページを並列に何本も作り、glibc の malloc がスレッドごとの領域を持ち続けて
     約 91 MB になった（`MALLOC_ARENA_MAX=2` で約 42 MB）。使い回しでこの山は無くなったが、念のため**イメージは
     `MALLOC_ARENA_MAX=2` を設定する**。イメージは約 48 MB である。

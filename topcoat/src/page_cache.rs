@@ -1,6 +1,6 @@
 //! `/` の HTML を丸ごと 1 つだけ持ち、一定時間（10 秒）使い回す（prd/06-web-topcoat.md §データ取得）。
 //!
-//! - 中身が新しければ、その `Bytes` を返す（参照カウントを増やすだけで、コピーしない）。
+//! - 中身が新しければ、その複製を返す（中身は `Bytes` なので、参照カウントを増やすだけでコピーしない）。
 //! - 古いか無ければ、**ロックを持ったまま**作り直す。同時に来たリクエストは作り直しを待ち、同じものを受け取る。
 //!   何本同時に来ても、core への取得と組み立ては 1 回で済む。
 //! - 作り直しが失敗（`Err`）したら、何も持たずに失敗を返す。core からの取得の失敗はページの中の
@@ -15,7 +15,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use bytes::Bytes;
 use tokio::sync::Mutex;
 
 /// 使い回す時間。core の収集間隔と同じ。
@@ -24,14 +23,14 @@ pub const PAGE_TTL: Duration = Duration::from_secs(10);
 /// いまの時刻を返す関数。
 pub type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
 
-pub struct PageCache {
+pub struct PageCache<T> {
     ttl: Duration,
     clock: Clock,
-    /// 作った時刻と、HTML 全体。
-    slot: Mutex<Option<(Instant, Bytes)>>,
+    /// 作った時刻と、中身。
+    slot: Mutex<Option<(Instant, T)>>,
 }
 
-impl PageCache {
+impl<T: Clone> PageCache<T> {
     pub fn new(ttl: Duration) -> Self {
         Self::with_clock(ttl, Arc::new(Instant::now))
     }
@@ -45,21 +44,21 @@ impl PageCache {
     }
 
     /// 新しい中身があればそれを、無ければ `build` で作って返す。
-    pub async fn get_or_build<F, Fut, E>(&self, build: F) -> Result<Bytes, E>
+    pub async fn get_or_build<F, Fut, E>(&self, build: F) -> Result<T, E>
     where
         F: FnOnce() -> Fut,
-        Fut: Future<Output = Result<Bytes, E>>,
+        Fut: Future<Output = Result<T, E>>,
     {
         let mut slot = self.slot.lock().await;
-        if let Some((built_at, bytes)) = slot.as_ref()
+        if let Some((built_at, page)) = slot.as_ref()
             && (self.clock)().saturating_duration_since(*built_at) < self.ttl
         {
-            return Ok(bytes.clone());
+            return Ok(page.clone());
         }
-        let bytes = build().await?;
+        let page = build().await?;
         // 寿命は作り終えた時刻から数える
-        *slot = Some(((self.clock)(), bytes.clone()));
-        Ok(bytes)
+        *slot = Some(((self.clock)(), page.clone()));
+        Ok(page)
     }
 }
 
@@ -79,6 +78,8 @@ pub fn test_clock() -> (Clock, Arc<std::sync::atomic::AtomicU64>) {
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use bytes::Bytes;
+
     use super::*;
 
     fn counting_build(
@@ -96,7 +97,7 @@ mod tests {
     #[tokio::test]
     async fn reuses_within_ttl_and_rebuilds_after() {
         let (clock, offset) = test_clock();
-        let cache = PageCache::with_clock(PAGE_TTL, clock);
+        let cache = PageCache::<Bytes>::with_clock(PAGE_TTL, clock);
         let count = Arc::new(AtomicUsize::new(0));
 
         assert_eq!(
@@ -127,7 +128,7 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_requests_build_once() {
-        let cache = Arc::new(PageCache::new(PAGE_TTL));
+        let cache = Arc::new(PageCache::<Bytes>::new(PAGE_TTL));
         let count = Arc::new(AtomicUsize::new(0));
         let tasks: Vec<_> = (0..20)
             .map(|_| {
@@ -144,7 +145,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_build_is_not_kept() {
-        let cache = PageCache::new(PAGE_TTL);
+        let cache = PageCache::<Bytes>::new(PAGE_TTL);
         let failed: Result<Bytes, &str> = cache.get_or_build(|| async { Err("boom") }).await;
         assert_eq!(failed, Err("boom"));
         let ok: Result<Bytes, &str> = cache
