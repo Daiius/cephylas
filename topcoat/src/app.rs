@@ -127,7 +127,6 @@ async fn home(cx: &Cx) -> Result<Response> {
     // ブラウザにも Cloudflare にも持たせない（10 秒の使い回しはこちらで行う。Access の後ろの中身を端に置かない）
     let no_store = (CACHE_CONTROL, "private, no-store");
     if accepts_br(request::headers(cx).get_all(ACCEPT_ENCODING)) {
-        // 圧縮済みなので、router の圧縮（1 回ごとに約 4 ms）はこれを素通しする
         (
             [
                 no_store,
@@ -138,7 +137,7 @@ async fn home(cx: &Cx) -> Result<Response> {
         )
             .into_response(cx)
     } else {
-        // brotli を受け付けない相手には、router が gzip などで圧縮する（受け付ければ）
+        // brotli を受け付けない相手には圧縮せずに返す（本番では Cloudflare が受け取って、ブラウザ向けに圧縮し直す）
         ([no_store, (VARY, "accept-encoding")], Html(page.html)).into_response(cx)
     }
 }
