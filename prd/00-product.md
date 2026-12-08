@@ -111,8 +111,9 @@ Host の 3 枚はコンテナを持たないので、フィルタの対象にな
 | データが途切れていた区間を直線で結ばない（`/usages/{kind}` の途切れの目印） | 実装済み | [02](./02-core.md) §REST API（現行） |
 | 旧 core 向けの互換の経路の削除（本番の core の更新後） | 実装済み | [03](./03-web.md) §データ取得 |
 | core への fetch に Access のサービストークンのヘッダを付ける（web 側の準備） | 実装済み | [04](./04-access-and-privacy.md) §アクセス制限 |
-| Cloudflare Access の導入による画面と API の制限 | 計画中 | [04](./04-access-and-privacy.md) §アクセス制限 |
-| web を Topcoat 版に移し、VPS の Access の後ろに置く | 計画中 | [06](./06-web-topcoat.md) |
+| Cloudflare Access による画面の制限 | 実装済み（2026-12-09） | [04](./04-access-and-privacy.md) §アクセス制限 |
+| core の API の公開経路を外す | 計画中 | [06](./06-web-topcoat.md) §移行の手順（段 4） |
+| web を Topcoat 版に移し、VPS の Access の後ろに置く | 実装済み（2026-12-09。段 4 の片付けは計画中） | [06](./06-web-topcoat.md) |
 | 再起動時のキャッシュ復元の不具合の解消 | 実装済み | [02](./02-core.md) §キャッシュ |
 | 不正なリクエストで API が止まる問題の解消 | 実装済み | [02](./02-core.md) §REST API（現行） |
 | 日付をまたぐ時刻の扱い | 実装済み | [02](./02-core.md) §ダウンサンプリング |

@@ -16,8 +16,8 @@ core は 1 プロセスの中で 2 本のスレッドを動かす。**logger** �
 
 ## 通信の向き
 
-🔒 **ブラウザが話す相手は Next.js だけである。** core の API を叩くのは Next.js のサーバ側
-（Server Component）だけで、API の URL はブラウザに渡さない。
+🔒 **ブラウザが話す相手は web（Topcoat 版）だけである。** core の API を叩くのは web のサーバだけで、
+API の URL はブラウザに渡さない（段 4 で消すまで残る Next.js 版では、Server Component だけが叩く）。
 
 - 環境変数 `API_URL` はサーバ側だけで読む（`NEXT_PUBLIC_` を付けない）。
   Cloudflare Access のサービストークンを渡す `CF_ACCESS_CLIENT_ID` /
@@ -25,14 +25,12 @@ core は 1 プロセスの中で 2 本のスレッドを動かす。**logger** �
 - クライアントコンポーネントから core を直接 fetch するコードを書かない。
 
 この線を引く理由は 2 つある。API の形を web の都合で自由に変えられること、そして
-API 側のアクセス制限を「Next.js だけ通す」という単純な規則にできることである
+API 側のアクセス制限を「web だけ通す」という単純な規則にできることである
 （[04](./04-access-and-privacy.md)）。
 
-⚠ **現状、本番の core API はインターネットから直接叩ける。** web が Vercel にあるため、
-API は VPS の内部ネットワークに閉じられない。「Next.js だけが叩ける」状態にするのは
-Cloudflare Access の導入で実現する**計画中**の項目である（[04](./04-access-and-privacy.md)）。
-web を VPS に移す計画（[06](./06-web-topcoat.md)）では、core の API は compose の内部のネットワークに閉じ、
-インターネットには出さない。
+⚠ **現状、本番の core API はインターネットから直接叩ける。** web は VPS に移り（[06](./06-web-topcoat.md)）、
+compose の中で core を叩いているが、以前の web（Vercel）のための nginx の中継と `7878` 番の公開が残っている。
+これを外して API を compose の内部に閉じるのは**計画中**である（[06](./06-web-topcoat.md) §移行の手順の段 4）。
 
 ## 責務の分担
 

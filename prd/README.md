@@ -38,9 +38,9 @@ Docker Engine API を Unix ソケット越しに自前の HTTP で叩き、REST 
   swap 込みのメモリ使用率とメモリの PSI（cgroup から読む） /
   ホスト全体の CPU・メモリ・swap・PSI（`/proc` から読む。`/host/usages/{kind}`） /
   8 枚のチャート（Host 3 枚・Containers 5 枚） / 凡例兼フィルタ / Access のサービストークンのヘッダを付ける web 側の準備。
-- **計画中**: **web を Topcoat（Rust）で書き直して VPS に移し、Cloudflare Access の後ろに置く**。
-  画面は作者だけが見られるようにし、core の API はインターネットに出さない
-  （[06](./06-web-topcoat.md)・[04](./04-access-and-privacy.md)）。
+- **実装済み（2026-12-09）**: **web を Topcoat（Rust）で書き直して VPS に移し、Cloudflare Access の後ろに置いた**。
+  画面は作者だけが見られる（[06](./06-web-topcoat.md)・[04](./04-access-and-privacy.md)）。
+- **計画中**: core の API の公開経路を外す（インターネットに出さない）。Vercel と `next/` を片付ける（[06](./06-web-topcoat.md) §移行の手順の段 4）。
 - **検討中**: 週・月単位へのログ要約。約束はしない。
 
 ## アーキ概観
