@@ -161,11 +161,15 @@ fn accepts_br<'a>(values: impl IntoIterator<Item = &'a topcoat::router::HeaderVa
 }
 
 /// brotli で圧縮する。品質は 5（router の Balanced と同じくらい。1 MB ほどで数 ms）。
+///
+/// 窓は 1 MiB（`lgwin` 20）。ページ（約 0.7 MB）が収まる大きさで、4 MiB（22）と圧縮後の大きさは同じだった。
+/// 窓が大きいほど圧縮器が一時的に確保する量が増え（22 で約 12 MB、20 で約 5 MB）、作り直すたびにその分が
+/// malloc の手元に残る（prd/06 §配置）。
 fn compress_br(html: &[u8]) -> std::io::Result<Bytes> {
     use std::io::Write;
     let mut out = Vec::with_capacity(html.len() / 8);
     {
-        let mut w = brotli::CompressorWriter::new(&mut out, 4096, 5, 22);
+        let mut w = brotli::CompressorWriter::new(&mut out, 4096, 5, 20);
         w.write_all(html)?;
         w.flush()?;
     }
