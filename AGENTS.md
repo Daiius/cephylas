@@ -19,6 +19,7 @@ Docker container のリソース使用率を記録・可視化する Web アプ�
 | 構成と設計方針 | [prd/01-architecture.md](./prd/01-architecture.md) |
 | 公開してよい情報の線・アクセス制限の計画 | [prd/04-access-and-privacy.md](./prd/04-access-and-privacy.md) |
 | 開発環境・デプロイ | [prd/05-deploy.md](./prd/05-deploy.md) |
+| web を Topcoat 版に移して VPS の Access の後ろに置く計画 | [prd/06-web-topcoat.md](./prd/06-web-topcoat.md) |
 | 進行状況・次にやること | `.claude/local/TASKS.md`（gitignore 対象。**存在すればセッション開始時に読む**） |
 | 本番の実値（ドメインなど） | `.claude/local/DEPLOY.md`（gitignore 対象。存在すれば参照する） |
 

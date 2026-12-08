@@ -70,18 +70,22 @@ dev だけに要る設定は `compose.dev.yml` に置く。本番は `compose.de
 | core | 作者の VPS 上のコンテナ |
 | nginx | 同じ VPS 上のコンテナ。`https://<api-domain>/cephylas/*` を core へ中継する |
 
+web を Topcoat 版に移して VPS に置き、Vercel と API の公開経路をやめる計画がある（[06](./06-web-topcoat.md)）。
+本節は移行前の現状である。
+
 - **web は `main` への push で Vercel が自動でデプロイする。** Vercel 側に設定する環境変数は
   次のとおりである（値はここに書かない）。
 
   | 環境変数 | 内容 | 設定する時期 |
   |---|---|---|
   | `API_URL` | API の公開 URL | 設定済み |
-  | `CF_ACCESS_CLIENT_ID` | Cloudflare Access のサービストークンの ID | Access の導入時（計画中） |
-  | `CF_ACCESS_CLIENT_SECRET` | 同じサービストークンのシークレット | Access の導入時（計画中） |
+  | `CF_ACCESS_CLIENT_ID` | Cloudflare Access のサービストークンの ID | 設定しない（下記） |
+  | `CF_ACCESS_CLIENT_SECRET` | 同じサービストークンのシークレット | 設定しない（下記） |
 
   - 下の 2 つは**必ず両方を設定する**。両方があるときだけ、web は core への fetch に
     ヘッダを付ける（[04](./04-access-and-privacy.md) §web 側の準備（実装済み））。
-    Access を導入するまでは設定しない。未設定でも現状どおりに動く。
+    未設定でも現状どおりに動く。⚠ API を公開しない計画（[06](./06-web-topcoat.md)）に変えたので、
+    この 2 つは設定しない。移行を終えたら、ヘッダを付ける処理ごと削除する。
   - 🔒 いずれにも `NEXT_PUBLIC_` を付けない。
 - **core は `main` への push で本番に出る**（2026-12-08 から）。`.github/workflows/build-push-core.yml` が
   `core/Dockerfile.prod`（release ビルドを distroless に載せる）からイメージを作り、コミットの SHA のタグで push したうえで、
