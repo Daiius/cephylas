@@ -82,6 +82,10 @@ jobs:
       - name: Test
         run: cargo test --locked
 
+      # 既定では無効の feature（Cargo.toml の compression）を入れても壊れないこと。
+      - name: Test with compression
+        run: cargo test --locked --features compression
+
       # 凡例のクリックの判定（assets/app.js）。ランナーに入っている node を使い、依存は入れない。
       - name: Test (browser script)
         run: node --test tests/legend-click.test.mjs
