@@ -3,8 +3,9 @@
 本章は、web を Next.js（Vercel）から **Topcoat（Rust の SSR フレームワーク）で書いたサーバ**へ移し、
 **VPS の上で Cloudflare Access の後ろに置く**計画を定める。
 
-**実装済みの範囲**: なし。本章はすべて**計画中**である。現行の web は [03](./03-web.md) のとおり
-Next.js で、Vercel で動いている。移行を終えたら、[03](./03-web.md) を Topcoat 版の内容で書き直し、
+**実装済みの範囲**: §移行の手順の段 1 のうち、`topcoat/` の実装（§画面の全体、dev での起動、CI のビルドとテスト）
+までが実装済みである。本番への配置（§配置のイメージの作成と VPS への登録）から先は**計画中**である。
+本番の web は、まだ [03](./03-web.md) のとおり Next.js で、Vercel で動いている。移行を終えたら、[03](./03-web.md) を Topcoat 版の内容で書き直し、
 本章は移行の手順と経緯だけを残す。
 
 ## 目的
@@ -30,14 +31,14 @@ Next.js で、Vercel で動いている。移行を終えたら、[03](./03-web.
 | 要素 | 置き場所 | 役割 |
 |---|---|---|
 | core | VPS 上のコンテナ | 変わらない（[02](./02-core.md)）。ポートをホストに公開しない |
-| web | VPS 上のコンテナ（`web/`） | core の API を叩き、HTML とチャートを返す。ブラウザが話す相手はこれだけ |
+| web | VPS 上のコンテナ（`topcoat/`） | core の API を叩き、HTML とチャートを返す。ブラウザが話す相手はこれだけ |
 | 入口 | Cloudflare | Access のログインを通った者だけを web に届ける |
 
 - **web は core とは別の crate・別のコンテナにする。** core に組み込まない理由は 3 つある。
   - core は Docker ソケット（ホストの root と同等）を持つ。インターネットに面するプロセスに持たせない。
   - core の依存を最小に保つ方針（[01](./01-architecture.md) §設計方針）を崩さない。Topcoat は tokio などを引き込む。
   - 画面を入れ替えるたびに core を再起動すると、収集が途切れる。
-- **web は `web/` に置く Rust の crate で、pnpm workspace の外にある**（core と同じ扱い）。
+- **web は `topcoat/` に置く Rust の crate（`cephylas-topcoat`）で、pnpm workspace の外にある**（core と同じ扱い）。
   移行が済むまでは `next/` と並べて置く。
 - **web は認証を実装しない**（[00](./00-product.md) §非目標）。**Access が付けるトークン
   （`Cf-Access-Jwt-Assertion`）も検証しない。** web に届くのは Cloudflare を経由したリクエストだけ、
@@ -95,9 +96,16 @@ Host の 3 枚と Containers の 5 枚のチャート、凡例兼フィルタ、
 
 ### 静的な資源
 
-- **Chart.js と時間軸のアダプタは、静的な資源として web から配る。** CDN から読み込まない。
-  Topcoat の `asset!` で宣言し、ビルド時に実行ファイルの隣へ書き出す。
-- **ブラウザ側のスクリプトはビルドの工程を持たない JavaScript で書く。** web のビルドに Node.js を要らない形にする。
+- **Chart.js と時間軸のアダプタは、静的な資源として web から配る。** ブラウザは CDN から読み込まない。
+  - Topcoat の `asset!` に配布元の URL と sha256 を書き、`topcoat asset bundle` がビルド時に取得して
+    実行ファイルの隣の `assets/` に書き出す。**中身がチェックサムと合わなければビルドが失敗する。**
+    リポジトリにはファイルを置かない。
+  - 版は `next/` と同じ（chart.js 4.5.1・luxon 3.5.0・chartjs-adapter-luxon 1.3.1）で、中身も pnpm が入れたものと同じである。
+- **データは、チャートごとに描画の指定を JSON にして、要素の `data-chart` 属性に埋め込む。**
+  属性の値としてエスケープされるので、コンテナ名に引用符や `<` が入っても HTML を壊さない。
+- **ブラウザ側のスクリプト（`topcoat/assets/app.js`）はビルドの工程を持たない JavaScript で書く。**
+  web のビルドに Node.js を要らない形にする。凡例のクリックの判定は DOM に触らない関数にして、
+  CI で node から読み込んで確かめる（`topcoat/tests/legend-click.test.mjs`。テストにだけ node を使う）。
 - CSS は手書きの小さなファイルにする。**light のみ**である（[01](./01-architecture.md) §設計方針）。
 - ⚠ 同梱した Chart.js などは Dependabot が追わない。版の更新は手で行う（§gap）。
 
@@ -113,8 +121,14 @@ core の URL はブラウザに渡さない。
   `latest` を「`main` で web を最後に変えたコミット」のイメージに向ける（core の形は [05](./05-deploy.md) §本番の形）。
   VPS で `latest` を追いかける仕組みへの登録は、リポジトリの外で行う。
 - イメージは `GIT_COMMIT` を持つ（core と同じ）。
-- web のコンテナにはメモリの制限を掛ける。上限の値は、実装後の計測で決める。
-- **dev では、`compose.dev.yml` で web もソースから起動する。** 画面は `http://localhost:3000` のままにする。
+- web のコンテナにはメモリの制限を掛ける。上限の値は、本番に置く段で計測して決める。
+  dev での計測（`topcoat/Dockerfile` のイメージ、データは数分ぶん）では、起動直後が約 6 MiB、
+  20 並列で 200 回開いたあとが約 28 MiB だった。イメージは約 48 MB である。
+- イメージは `topcoat/Dockerfile` で作る（release ビルドを distroless に載せる。dev と本番で同じ）。
+- **dev では、`compose.dev.yml` の `topcoat` サービスとして起動する**（`pnpm dev:topcoat`）。
+  Next.js 版と並べて見比べるため、**移行が済むまでは `http://localhost:3100`** で開く。
+  移行を終えたら `http://localhost:3000` に移す。
+- 疎通の確認には `/healthz`（`ok` を返す。core には触らない）を使える。
 
 ## 移行の手順
 

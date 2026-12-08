@@ -1,0 +1,263 @@
+/* cephylas の画面（Topcoat 版）。light のみ（Chart.js がダークテーマを持たない）。 */
+
+:root {
+  color-scheme: light;
+  --bg: #ffffff;
+  --bg-muted: #f2f2f2;
+  --bg-hover: #e5e6e6;
+  --fg: #1f2937;
+  --fg-muted: #6b7280;
+  --border: #d1d5db;
+  font-family: ui-sans-serif, system-ui, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--bg);
+  color: var(--fg);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ヘッダ: 中央にアイコンだけを置き、押すと /about へ移る */
+.header {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 3rem;
+  background: var(--bg-muted);
+}
+
+.header-link {
+  display: flex;
+  padding: 0.25rem;
+  border-radius: 9999px;
+}
+
+.header-link:hover {
+  background: var(--bg-hover);
+}
+
+main {
+  padding: 0 1rem 1rem;
+}
+
+h2 {
+  margin: 0;
+  padding: 1rem 0.5rem 0;
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.chart {
+  width: 100%;
+  margin-bottom: 0.5rem;
+}
+
+.chart-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+  padding: 0.5rem 0.5rem 0;
+}
+
+h3 {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+/* 描画領域の高さは固定値。幅 640px 未満は 280px、それ以上は 420px */
+.chart-canvas {
+  width: 100%;
+  height: 280px;
+}
+
+@media (min-width: 640px) {
+  .chart-canvas {
+    height: 420px;
+  }
+}
+
+.notice {
+  padding: 0.5rem;
+  color: var(--fg-muted);
+  font-size: 0.875rem;
+}
+
+/* Memory の RAM / RAM+swap の切り替え */
+.toggle {
+  display: inline-flex;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 0.25rem;
+  font-size: 0.75rem;
+}
+
+.toggle button {
+  padding: 0.125rem 0.5rem;
+  border: 0;
+  background: #ffffff;
+  color: #374151;
+  cursor: pointer;
+  font: inherit;
+}
+
+.toggle button:hover {
+  background: #f3f4f6;
+}
+
+.toggle button[aria-checked='true'] {
+  background: #374151;
+  color: #ffffff;
+}
+
+/* 凡例兼フィルタ */
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin: 0;
+  padding: 0.25rem 0.5rem;
+  list-style: none;
+  font-size: 0.875rem;
+  line-height: 1;
+}
+
+.legend-fixed,
+.legend-chip {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.375rem 0.625rem;
+  border: 1px solid transparent;
+}
+
+.legend-chip {
+  border-radius: 0.5rem;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  /* iOS のダブルタップズームを抑える */
+  touch-action: manipulation;
+  transition: opacity 0.15s;
+}
+
+.legend-chip:hover {
+  background: rgba(229, 230, 230, 0.6);
+}
+
+.legend-chip:active {
+  background: var(--bg-hover);
+}
+
+.legend-chip[aria-pressed='false'] {
+  opacity: 0.4;
+  text-decoration: line-through;
+}
+
+.legend-dot {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 0.75rem;
+  height: 0.75rem;
+  border-radius: 9999px;
+}
+
+.legend-line {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 1.25rem;
+  border-top-width: 2px;
+}
+
+.legend-name {
+  overflow: hidden;
+  max-width: 12rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* /about */
+.about {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  padding: 1rem;
+  background: var(--bg-muted);
+  font-size: 1.125rem;
+  line-height: 1.625;
+}
+
+@media (min-width: 640px) {
+  .about {
+    flex-direction: row;
+  }
+}
+
+.back {
+  position: absolute;
+  top: 0.75rem;
+  left: 0.75rem;
+  padding: 0.25rem 0.75rem;
+  border-radius: 0.5rem;
+  color: inherit;
+  font-size: 0.875rem;
+  text-decoration: none;
+}
+
+.back:hover {
+  background: var(--bg-hover);
+}
+
+.about-icon {
+  width: 50%;
+  max-width: 20rem;
+  margin-bottom: 1rem;
+  animation: appear 0.5s ease-in-out;
+}
+
+@media (min-width: 640px) {
+  .about-icon {
+    margin-bottom: 0;
+    margin-right: 1.5rem;
+  }
+}
+
+.about-text {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  max-width: 65ch;
+  text-align: center;
+  text-wrap: pretty;
+}
+
+.about-text p {
+  margin: 0 0 0.5rem;
+}
+
+.italic {
+  font-style: italic;
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}

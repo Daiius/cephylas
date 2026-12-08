@@ -14,6 +14,7 @@
 | `pnpm dev` | core を Docker で起動し、Next.js をホストで起動する |
 | `pnpm dev:core` | core だけ起動する |
 | `pnpm dev:web` | Next.js だけ起動する |
+| `pnpm dev:topcoat` | 画面の Topcoat 版を Docker で起動する（`http://localhost:3100`。[06](./06-web-topcoat.md) §配置） |
 | `pnpm down` | dev の core を止める |
 | `pnpm typecheck` | 全 workspace の `tsc --noEmit` |
 | `pnpm build` | 全 workspace の build |

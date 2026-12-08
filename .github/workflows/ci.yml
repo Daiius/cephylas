@@ -1,6 +1,6 @@
 name: CI
 
-# PR と main への push で、core（Rust）のビルド・テストと、web（Next.js）の型検査・ビルドを流す。
+# PR と main への push で、core（Rust）のビルド・テスト、画面の Topcoat 版のビルド・テスト、web（Next.js）の型検査・ビルドを流す。
 # fork からの PR でも秘密を渡さない: トリガーは下の pull_request（base の権限で動く型は使わない）+ 読み取りだけの権限。
 # 回さないもの（今の main で落ちるため。既存コードを直してから足す）:
 #   - cargo clippy -- -D warnings / cargo fmt --check
@@ -52,6 +52,39 @@ jobs:
       # テストは docker のソケットや ./log/ に触れない（AGENTS.md）。
       - name: Test
         run: cargo test --locked
+
+  # 画面の Topcoat 版（prd/06-web-topcoat.md）。ビルドとテストだけで、イメージは作らない。
+  # 同梱の Chart.js などを取りに行くのは `topcoat asset bundle` だけで、ここでは走らない。
+  topcoat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: topcoat
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # topcoat 0.12 は Rust 1.99 以上を要る。stable を使う。
+      - name: Install Rust (stable)
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: Build
+        run: cargo build --locked
+
+      # 偽の core は 127.0.0.1:0 に立てる（7878 を使わない）。
+      - name: Test
+        run: cargo test --locked
+
+      # 凡例のクリックの判定（assets/app.js）。ランナーに入っている node を使い、依存は入れない。
+      - name: Test (browser script)
+        run: node --test tests/legend-click.test.mjs
 
   web:
     runs-on: ubuntu-latest
