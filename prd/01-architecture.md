@@ -60,6 +60,7 @@ web はチャート 1 枚につき 1 リクエストで済ませる（[02](./02-
 cephylas/
 ├── core/                 # Rust（pnpm workspace の外）
 ├── next/                 # Next.js（workspace 唯一の TS package、name は "web"）
+├── topcoat/              # 画面の Topcoat 版（Rust、workspace の外。移行中。prd/06）
 ├── log/                  # log_daily の置き場
 ├── benchmark/            # core の HTTP 実装を比べる負荷試験（workspace の外）
 ├── prd/                  # この PRD

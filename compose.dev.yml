@@ -17,3 +17,15 @@ services:
       # rootless Docker などで場所が違う環境では CGROUP_DIR で指定する
       # （例: CGROUP_DIR=/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/user.slice）。
       - ${CGROUP_DIR:-/sys/fs/cgroup/system.slice}:/host/cgroup:ro
+
+  # 画面の Topcoat 版（prd/06-web-topcoat.md）。Next.js 版（:3000）と並べて見比べるため、移行が済むまでは :3100 で開く。
+  # core には compose のネットワークの中でサービス名（http://cephylas:7878。API_URL の既定値）で届く。
+  #   pnpm dev:topcoat   →  http://localhost:3100
+  topcoat:
+    build:
+      context: ./topcoat
+    container_name: cephylas-topcoat
+    ports:
+      - "3100:3000"
+    depends_on:
+      - cephylas

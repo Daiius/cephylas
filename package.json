@@ -5,6 +5,7 @@
     "dev": "pnpm dev:core && pnpm --filter web dev",
     "dev:core": "docker compose -f compose.yml -f compose.dev.yml up -d cephylas",
     "dev:web": "pnpm --filter web dev",
+    "dev:topcoat": "docker compose -f compose.yml -f compose.dev.yml up -d --build topcoat",
     "down": "docker compose -f compose.yml -f compose.dev.yml down",
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck"

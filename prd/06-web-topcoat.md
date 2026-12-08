@@ -3,8 +3,9 @@
 本章は、web を Next.js（Vercel）から **Topcoat（Rust の SSR フレームワーク）で書いたサーバ**へ移し、
 **VPS の上で Cloudflare Access の後ろに置く**計画を定める。
 
-**実装済みの範囲**: なし。本章はすべて**計画中**である。現行の web は [03](./03-web.md) のとおり
-Next.js で、Vercel で動いている。移行を終えたら、[03](./03-web.md) を Topcoat 版の内容で書き直し、
+**実装済みの範囲**: §移行の手順の段 1 のうち、`topcoat/` の実装（§画面の全体、dev での起動、CI のビルドとテスト）
+までが実装済みである。本番への配置（§配置のイメージの作成と VPS への登録）から先は**計画中**である。
+本番の web は、まだ [03](./03-web.md) のとおり Next.js で、Vercel で動いている。移行を終えたら、[03](./03-web.md) を Topcoat 版の内容で書き直し、
 本章は移行の手順と経緯だけを残す。
 
 ## 目的
@@ -30,14 +31,14 @@ Next.js で、Vercel で動いている。移行を終えたら、[03](./03-web.
 | 要素 | 置き場所 | 役割 |
 |---|---|---|
 | core | VPS 上のコンテナ | 変わらない（[02](./02-core.md)）。ポートをホストに公開しない |
-| web | VPS 上のコンテナ（`web/`） | core の API を叩き、HTML とチャートを返す。ブラウザが話す相手はこれだけ |
+| web | VPS 上のコンテナ（`topcoat/`） | core の API を叩き、HTML とチャートを返す。ブラウザが話す相手はこれだけ |
 | 入口 | Cloudflare | Access のログインを通った者だけを web に届ける |
 
 - **web は core とは別の crate・別のコンテナにする。** core に組み込まない理由は 3 つある。
   - core は Docker ソケット（ホストの root と同等）を持つ。インターネットに面するプロセスに持たせない。
   - core の依存を最小に保つ方針（[01](./01-architecture.md) §設計方針）を崩さない。Topcoat は tokio などを引き込む。
   - 画面を入れ替えるたびに core を再起動すると、収集が途切れる。
-- **web は `web/` に置く Rust の crate で、pnpm workspace の外にある**（core と同じ扱い）。
+- **web は `topcoat/` に置く Rust の crate（`cephylas-topcoat`）で、pnpm workspace の外にある**（core と同じ扱い）。
   移行が済むまでは `next/` と並べて置く。
 - **web は認証を実装しない**（[00](./00-product.md) §非目標）。**Access が付けるトークン
   （`Cf-Access-Jwt-Assertion`）も検証しない。** web に届くのは Cloudflare を経由したリクエストだけ、
@@ -62,9 +63,14 @@ Host の 3 枚と Containers の 5 枚のチャート、凡例兼フィルタ、
 
 ### データ取得
 
-- **`/` を返すたびに、core の 8 本を並行に取得する**（`/usages/{kind}` の 5 本と `/host/usages/{kind}` の 3 本。
-  [02](./02-core.md) §REST API（現行））。**応答をキャッシュしない。** core は同じ VPS の上にあり、
-  見るのは作者だけなので、毎回取り直して足りる。
+- **`/` を作るときに、core の 8 本を並行に取得する**（`/usages/{kind}` の 5 本と `/host/usages/{kind}` の 3 本。
+  [02](./02-core.md) §REST API（現行））。
+- **作った `/` の HTML は丸ごと 10 秒使い回す**（core の収集間隔と同じ。`topcoat/src/page_cache.rs`）。
+  - 持つのは 1 枚だけ。古くなったら、ロックを持ったまま作り直す。同時に来たリクエストは作り直しを待って同じものを受け取るので、
+    何本同時に来ても、core への取得と組み立ては 1 回で済む。
+  - core からの取得の失敗（「取得できませんでした」の表示）も 10 秒使い回す。core が止まっている間、毎回 5 秒の期限まで待たせないため。
+  - HTML のバイト列をそのまま返すため、`/` はページ（`#[page]`）ではなく route で返し、外枠も自分で書く。
+    `<head>` の中身はレイアウト（`/about`）と同じ部品を使う。
 - core の URL は環境変数 `API_URL` から読む。**未設定なら `http://cephylas:7878`（compose の core のサービス名）を使う。**
   web は core と同じ compose のネットワークにいるコンテナなので、本番でも dev でもこの名前で届く。
   web をホストで直接 `cargo run` するときは、`API_URL` を設定する。
@@ -95,9 +101,16 @@ Host の 3 枚と Containers の 5 枚のチャート、凡例兼フィルタ、
 
 ### 静的な資源
 
-- **Chart.js と時間軸のアダプタは、静的な資源として web から配る。** CDN から読み込まない。
-  Topcoat の `asset!` で宣言し、ビルド時に実行ファイルの隣へ書き出す。
-- **ブラウザ側のスクリプトはビルドの工程を持たない JavaScript で書く。** web のビルドに Node.js を要らない形にする。
+- **Chart.js と時間軸のアダプタは、静的な資源として web から配る。** ブラウザは CDN から読み込まない。
+  - Topcoat の `asset!` に配布元の URL と sha256 を書き、`topcoat asset bundle` がビルド時に取得して
+    実行ファイルの隣の `assets/` に書き出す。**中身がチェックサムと合わなければビルドが失敗する。**
+    リポジトリにはファイルを置かない。
+  - 版は `next/` と同じ（chart.js 4.5.1・luxon 3.5.0・chartjs-adapter-luxon 1.3.1）で、中身も pnpm が入れたものと同じである。
+- **データは、チャートごとに描画の指定を JSON にして、要素の `data-chart` 属性に埋め込む。**
+  属性の値としてエスケープされるので、コンテナ名に引用符や `<` が入っても HTML を壊さない。
+- **ブラウザ側のスクリプト（`topcoat/assets/app.js`）はビルドの工程を持たない JavaScript で書く。**
+  web のビルドに Node.js を要らない形にする。凡例のクリックの判定は DOM に触らない関数にして、
+  CI で node から読み込んで確かめる（`topcoat/tests/legend-click.test.mjs`。テストにだけ node を使う）。
 - CSS は手書きの小さなファイルにする。**light のみ**である（[01](./01-architecture.md) §設計方針）。
 - ⚠ 同梱した Chart.js などは Dependabot が追わない。版の更新は手で行う（§gap）。
 
@@ -113,8 +126,19 @@ core の URL はブラウザに渡さない。
   `latest` を「`main` で web を最後に変えたコミット」のイメージに向ける（core の形は [05](./05-deploy.md) §本番の形）。
   VPS で `latest` を追いかける仕組みへの登録は、リポジトリの外で行う。
 - イメージは `GIT_COMMIT` を持つ（core と同じ）。
-- web のコンテナにはメモリの制限を掛ける。上限の値は、実装後の計測で決める。
-- **dev では、`compose.dev.yml` で web もソースから起動する。** 画面は `http://localhost:3000` のままにする。
+- web のコンテナにはメモリの制限を掛ける。上限の値は、本番に置く段で計測して決める。
+  計測（release ビルド、本番の 24 時間ぶんのログから作った core の応答。ページは約 1.4 MB、gzip で約 117 KB）では、
+  起動直後が約 5 MB、20 並列で 200 回開いたあとの最大が約 11 MB だった。1 回の表示の CPU 時間は約 6 ms（開発機）。
+  - 10 秒の使い回しが無いと、20 並列のときに同じページを並列に何本も作り、glibc の malloc がスレッドごとの領域を持ち続けて
+    約 91 MB になった（`MALLOC_ARENA_MAX=2` で約 42 MB）。使い回しでこの山は無くなったが、念のため**イメージは
+    `MALLOC_ARENA_MAX=2` を設定する**。イメージは約 48 MB である。
+  - ページが大きいのは、core が 1 系列を 512 点に間引いたうえで、系列が多い（コンテナごとに 1〜2 本 × 5 種）ためである。
+    Next.js 版も同じ量を受け取って送っている。
+- イメージは `topcoat/Dockerfile` で作る（release ビルドを distroless に載せる。dev と本番で同じ）。
+- **dev では、`compose.dev.yml` の `topcoat` サービスとして起動する**（`pnpm dev:topcoat`）。
+  Next.js 版と並べて見比べるため、**移行が済むまでは `http://localhost:3100`** で開く。
+  移行を終えたら `http://localhost:3000` に移す。
+- 疎通の確認には `/healthz`（`ok` を返す。core には触らない）を使える。
 
 ## 移行の手順
 
@@ -141,7 +165,7 @@ core の URL はブラウザに渡さない。
 | 現行の約束 | 移行後 |
 |---|---|
 | core の API を叩くのは Next.js の Server Component だけ（[01](./01-architecture.md) §通信の向き） | web のサーバだけ。ブラウザが話す相手は web だけ、という線は変わらない |
-| `'use cache'` の関数でリクエストごとの API を呼ばない（[03](./03-web.md) §キャッシュ構成） | キャッシュを持たないので無くなる |
+| `'use cache'` の関数でリクエストごとの API を呼ばない（[03](./03-web.md) §キャッシュ構成） | `/` の HTML を全リクエストで共有して 10 秒使い回す（§データ取得）。共有するので、`/` を作るときにリクエストに依存する値（cookie・ヘッダ・クエリ・Access の利用者）を読まない。`/` はクエリで中身を変えない |
 | core への fetch は `coreFetch` で送り、Access のサービストークンを付けられる（[04](./04-access-and-privacy.md) §web 側の準備） | API を公開しないので、サービストークンは使わない。期限を付ける約束は web のサーバに残す |
 | 副次的な目的「Next.js でのデータ可視化を試す」（[00](./00-product.md) §目的） | 「Rust の SSR（Topcoat）で、ビルドに Node.js を要らない画面を作る」に変える |
 

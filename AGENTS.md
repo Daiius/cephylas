@@ -60,6 +60,7 @@ Docker container のリソース使用率を記録・可視化する Web アプ�
 pnpm dev         # core を docker 起動 + Next.js を host で起動
 pnpm dev:core    # core だけ起動
 pnpm dev:web     # Next.js だけ起動 (host)
+pnpm dev:topcoat # 画面の Topcoat 版を Docker で起動 (http://localhost:3100。prd/06)
 pnpm down        # dev の core を止める
 
 pnpm typecheck   # 全 workspace の tsc --noEmit
@@ -82,6 +83,12 @@ core は SIGTERM / SIGINT を受けると、受け付けをやめ、処理中の
 上限で打ち切って追記が途中で切れても、`log_daily` は次の行を新しい行から書く。合図の処理は依存を足さず、
 libc の `signal` を `core/src/shutdown.rs` で直接呼ぶ。止める処理は `Shutdown`（止まれの印）を受け取る形にしてテストする。
 詳細と対象外にしたもの（枠が埋まったときの accept・5 秒を超える接続など）は [prd/02-core.md](./prd/02-core.md) §停止。
+
+画面の Topcoat 版（`topcoat/`、[prd/06-web-topcoat.md](./prd/06-web-topcoat.md)）は、`topcoat/` で `cargo test` と
+`node --test tests/legend-click.test.mjs` で確かめる。テストは偽の core を `127.0.0.1:0` に立てる（`7878` を使わない）。
+ホストで直接動かすときは、`topcoat asset bundle`（topcoat-cli 0.12.1）で `assets/` を書き出してから、
+`API_URL=http://localhost:7878 PORT=3100 cargo run` のように `API_URL` を指定する（既定値は compose の中の `http://cephylas:7878`）。
+`pnpm dev:topcoat` で core と同じ compose の中に起動するなら、指定は要らない（`DOCKER_SOCK` / `CGROUP_DIR` は core と同じに渡す）。
 
 ### dev 用の compose
 
