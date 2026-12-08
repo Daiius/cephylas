@@ -38,7 +38,9 @@ Docker Engine API を Unix ソケット越しに自前の HTTP で叩き、REST 
   swap 込みのメモリ使用率とメモリの PSI（cgroup から読む） /
   ホスト全体の CPU・メモリ・swap・PSI（`/proc` から読む。`/host/usages/{kind}`） /
   8 枚のチャート（Host 3 枚・Containers 5 枚） / 凡例兼フィルタ / Access のサービストークンのヘッダを付ける web 側の準備。
-- **計画中**: **Cloudflare Access の導入による閲覧と API の制限**（[04](./04-access-and-privacy.md)）。
+- **計画中**: **web を Topcoat（Rust）で書き直して VPS に移し、Cloudflare Access の後ろに置く**。
+  画面は作者だけが見られるようにし、core の API はインターネットに出さない
+  （[06](./06-web-topcoat.md)・[04](./04-access-and-privacy.md)）。
 - **検討中**: 週・月単位へのログ要約。約束はしない。
 
 ## アーキ概観
@@ -92,4 +94,5 @@ Rust プロジェクトである。詳細は [01-architecture.md](./01-architect
 | [03-web.md](./03-web.md) | ページ構成 / チャート / 凡例兼フィルタ / 色 / キャッシュ構成 |
 | [04-access-and-privacy.md](./04-access-and-privacy.md) | 公開してよい情報の線 / Cloudflare Access の計画と web 側の準備 |
 | [05-deploy.md](./05-deploy.md) | 開発環境 / Vercel / VPS / ログローテーション（姿勢のみ） |
+| [06-web-topcoat.md](./06-web-topcoat.md) | web を Topcoat 版に移す計画（構成・分担・配置・移行の手順） |
 | [_grilling/decisions.md](./_grilling/decisions.md) | 仕様策定の経緯（正典ではない） |

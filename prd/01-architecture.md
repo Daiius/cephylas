@@ -31,6 +31,8 @@ API 側のアクセス制限を「Next.js だけ通す」という単純な規�
 ⚠ **現状、本番の core API はインターネットから直接叩ける。** web が Vercel にあるため、
 API は VPS の内部ネットワークに閉じられない。「Next.js だけが叩ける」状態にするのは
 Cloudflare Access の導入で実現する**計画中**の項目である（[04](./04-access-and-privacy.md)）。
+web を VPS に移す計画（[06](./06-web-topcoat.md)）では、core の API は compose の内部のネットワークに閉じ、
+インターネットには出さない。
 
 ## 責務の分担
 
