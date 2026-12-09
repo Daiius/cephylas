@@ -31,6 +31,9 @@ ENV GIT_COMMIT=$GIT_COMMIT
 # glibc の malloc の領域（arena）の数を絞る。既定はスレッドごとに増え、同時に開かれると確保した分を持ち続ける。
 # `/` の使い回し（src/page_cache.rs）を入れる前は、20 並列で約 91 MB → 約 42 MB だった。今は念のため（prd/06 §配置）。
 ENV MALLOC_ARENA_MAX=2
+# 大きな確保（core の応答・HTML・圧縮器）を mmap に固定し、解放したら OS に返させる。既定では閾値が自動で上がり、
+# 作り直すたびの山がヒープに残る（本番で約 37 MB で頭打ち → 手元の計測で約 10 MB。prd/06 §配置）。
+ENV MALLOC_MMAP_THRESHOLD_=131072
 COPY --from=build /out/ /app/
 EXPOSE 3000
 ENTRYPOINT ["/app/cephylas-topcoat"]
