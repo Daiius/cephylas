@@ -10,5 +10,6 @@
     "@types/k6": "^0.52.0",
     "esbuild": "^0.28.2",
     "typescript": "^5.4.0"
-  }
+  },
+  "packageManager": "pnpm@12.15.0"
 }
