@@ -156,6 +156,9 @@ dev だけに要る設定は `compose.dev.yml` に置く。本番は `compose.de
   （`dependabot.yml`）は置いていない。
 - 更新したら `pnpm audit`、`pnpm typecheck`、`pnpm build` を通す。
 - `pnpm-workspace.yaml` で `sharp` のビルドスクリプトを許可している（Next.js の画像処理が依存する）。
+- npm に公開されてから 3 日（`minimumReleaseAge: 4320` 分）経たない版は選ばない。公開直後の不正なパッケージや
+  事故リリースを避けるため。`benchmark/` は別のワークスペースなので、根と `benchmark/` の両方の
+  `pnpm-workspace.yaml` に書く。急いで上げるときは、そのパッケージだけ `minimumReleaseAgeExclude` に入れる。
 
 ## レビュー
 

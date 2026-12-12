@@ -1,2 +1,5 @@
 allowBuilds:
   esbuild: false
+
+# 根の設定は別のワークスペースのここには効かないので、同じ値を書く（公開から 3 日経たない版を選ばない）。
+minimumReleaseAge: 4320
