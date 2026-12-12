@@ -2,3 +2,7 @@ packages:
   - "next"
 allowBuilds:
   sharp: true
+
+# npm に公開されてから 3 日（4320 分）経っていない版は選ばない。
+# 公開直後の不正なパッケージや事故リリースを踏まないための猶予。
+minimumReleaseAge: 4320
